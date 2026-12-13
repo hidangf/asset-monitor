@@ -1,0 +1,9 @@
+{% if system and (system.hostname or system.os or system.cpu or system.memory or system.disks) %}
+<dl class="system-grid">
+{% if system.hostname %}<div><dt>Имя компьютера</dt><dd>{{system.hostname}}</dd></div>{% endif %}
+{% if system.os %}<div><dt>Операционная система</dt><dd>{{system.os}}</dd></div>{% endif %}
+{% if system.cpu %}<div><dt>Процессор</dt><dd>{{system.cpu}}</dd></div>{% endif %}
+{% if system.memory %}<div><dt>Оперативная память</dt><dd>{{system.memory}}</dd></div>{% endif %}
+{% for disk in system.disks %}<div><dt>Диск {{disk.name}}</dt><dd>{% if disk.description %}{{disk.description}}{% else %}Всего: {{disk.total or 'нет данных'}} · Свободно: {{disk.free or 'нет данных'}}{% endif %}</dd></div>{% endfor %}
+</dl>{% else %}<p class="muted">Характеристики системы пока не получены.</p>{% endif %}
+

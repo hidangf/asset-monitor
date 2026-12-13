@@ -1,0 +1,58 @@
+"""Import validated, locally prepared inventory data; no discovery is performed."""
+import argparse,ipaddress,json
+from datetime import datetime
+from pathlib import Path
+from .db import Base,SessionLocal,engine
+from .models import Asset,Software,AssetConnection,AuditRun,AuditSoftware
+from .audit import record
+REQUIRED_ASSET={"name","ip_address"}; REQUIRED_SOFTWARE={"vendor","product","source"}
+def validate(data):
+ assets=data.get("assets")
+ if not isinstance(assets,list):raise ValueError("assets must be a list")
+ seen=set()
+ for item in assets:
+  if not isinstance(item,dict) or not REQUIRED_ASSET <= item.keys():raise ValueError("asset requires name and ip_address")
+  if not isinstance(item["name"],str) or not item["name"].strip():raise ValueError("asset name must be a non-empty string")
+  try:ipaddress.ip_address(item["ip_address"])
+  except ValueError:
+   from urllib.parse import urlsplit
+   address=item["ip_address"]; parsed=urlsplit(address)
+   if (parsed.scheme not in ('http','https') or not parsed.hostname) and address!='localhost':raise ValueError("asset ip_address must be a valid IP address or HTTP URL")
+  if item["ip_address"] in seen:raise ValueError("duplicate ip_address in import")
+  seen.add(item["ip_address"]);criticality=item.get("criticality",3)
+  if not isinstance(criticality,int) or not 1<=criticality<=5:raise ValueError("criticality must be an integer from 1 to 5")
+  if item.get("exposure","internal") not in ("internal","external"):raise ValueError("exposure must be internal or external")
+  if not isinstance(item.get("software",[]),list):raise ValueError("software must be a list")
+  for sw in item.get("software",[]):
+   if not isinstance(sw,dict) or not REQUIRED_SOFTWARE <= sw.keys():raise ValueError("software requires vendor, product and source")
+   if not all(isinstance(sw[x],str) and sw[x].strip() for x in REQUIRED_SOFTWARE):raise ValueError("software fields must be non-empty strings")
+  snapshots=item.get('inventory_snapshots',{})
+  if not isinstance(snapshots,dict):raise ValueError('inventory_snapshots must be an object')
+  for method,indices in snapshots.items():
+   if method not in ('ssh','wmi') or not isinstance(indices,list) or any(type(i) is not int or i<0 or i>=len(item.get('software',[])) or item['software'][i]['source']!=method for i in indices) or len(indices)!=len(set(indices)):raise ValueError('invalid inventory snapshot')
+ return assets
+def load_payload(data,db):
+ assets=validate(data)
+ count=0
+ for item in assets:
+  asset=db.query(Asset).filter_by(ip_address=item["ip_address"]).one_or_none()
+  if asset is None:
+   asset=Asset(name=item["name"],ip_address=item["ip_address"],os_type=item.get("os_type","unknown"),purpose=item.get("purpose","unspecified"),criticality=int(item.get("criticality",3)),exposure=item.get("exposure","internal"));db.add(asset);db.flush()
+  else:asset.name=item["name"];asset.os_type=item.get("os_type","unknown");asset.purpose=item.get("purpose","unspecified");asset.criticality=int(item.get("criticality",3));asset.exposure=item.get("exposure","internal")
+  if item.get('connection_type') in ('ssh','wmi','rdp','web'):db.merge(AssetConnection(asset_id=asset.id,connection_type=item['connection_type'],username=item.get('username')))
+  imported=[]
+  for sw in item.get("software",[]):
+   vendor,product,version,source=sw["vendor"].lower(),sw["product"].lower(),sw.get("version"),sw["source"]
+   existing=db.query(Software).filter_by(asset_id=asset.id,vendor=vendor,product=product,version=version,source=source).one_or_none()
+   if existing:existing.observed_at=datetime.utcnow();existing.confidence=sw.get("confidence","observed")
+   else:existing=Software(asset_id=asset.id,vendor=vendor,product=product,version=version,source=source,confidence=sw.get("confidence","observed"));db.add(existing);db.flush()
+   imported.append(existing)
+   count+=1
+  for method,indices in item.get('inventory_snapshots',{}).items():
+   audit=AuditRun(asset_id=asset.id,method=method,status='success',details=json.dumps({'inventory_snapshot':True,'note':'Снимок восстановлен из файла импорта'},ensure_ascii=False));db.add(audit);db.flush()
+   for software_id in {imported[i].id for i in indices}:db.add(AuditSoftware(audit_id=audit.id,software_id=software_id))
+ record(db,"inventory_import",assets=len(assets),software_observations=count);db.commit();return count
+def load(path,db):return load_payload(json.loads(Path(path).read_text(encoding="utf-8")),db)
+if __name__=="__main__":
+ p=argparse.ArgumentParser();p.add_argument("file");a=p.parse_args();Base.metadata.create_all(engine);db=SessionLocal();print(f"Imported {load(a.file,db)} software observations")
+

@@ -1,0 +1,78 @@
+"""Read-only bounded collection for an explicitly selected asset."""
+import json,socket,subprocess,base64
+
+LINUX_COMMAND = r'''LC_ALL=C; printf 'HOST\t'; hostname; printf 'KERNEL\t'; uname -sr; printf 'CPU\t'; (grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- || uname -m); printf 'MEMORY_KB\t'; awk '/MemTotal/ {print $2}' /proc/meminfo; printf 'DISK\t'; df -Pk / | awk 'NR==2 {print $2 " KB total, " $4 " KB free"}'; if command -v dpkg-query >/dev/null 2>&1; then dpkg-query -W -f='PKG\t${Package}\t${Version}\n' || exit 1; elif command -v rpm >/dev/null 2>&1; then rpm -qa --qf 'PKG\t%{NAME}\t%{VERSION}-%{RELEASE}\n' || exit 1; else echo 'No supported package manager' >&2; exit 1; fi; printf 'INVENTORY_COMPLETE\ttrue\n' '''
+WINDOWS_COMMAND = r'''powershell -NoProfile -NonInteractive -Command "$o=Get-CimInstance Win32_OperatingSystem; $c=Get-CimInstance Win32_Processor | Select-Object -First 1; $d=Get-CimInstance Win32_LogicalDisk -Filter \"DeviceID='C:'\"; @{hostname=$env:COMPUTERNAME; os=$o.Caption; memory_bytes=$o.TotalVisibleMemorySize*1KB; cpu=$c.Name; disk_total_bytes=$d.Size; disk_free_bytes=$d.FreeSpace} | ConvertTo-Json -Compress"'''
+WINDOWS_SSH_SCRIPT = r'''$ErrorActionPreference='Stop'; $o=Get-CimInstance Win32_OperatingSystem; $c=Get-CimInstance Win32_Processor | Select-Object -First 1; $d=@(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | Select-Object DeviceID,Size,FreeSpace); $p=@(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object DisplayName | ForEach-Object { @{name=$_.DisplayName;version=$_.DisplayVersion;vendor=$_.Publisher} }); @{system=@{hostname=$env:COMPUTERNAME;os=$o.Caption;memory_bytes=[uint64]$o.TotalVisibleMemorySize*1024;cpu=$c.Name;disks=$d};packages=$p;note='Список ПО из реестра Windows'} | ConvertTo-Json -Depth 6 -Compress'''
+
+WMI_SCRIPT = r'''
+$ErrorActionPreference='Stop'
+[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new()
+$inputData=[Console]::In.ReadToEnd() | ConvertFrom-Json
+$option=New-CimSessionOption -Protocol Dcom
+if ($inputData.username) {
+ $secure=ConvertTo-SecureString $inputData.password -AsPlainText -Force
+ $credential=[pscredential]::new($inputData.username,$secure)
+ $session=New-CimSession -ComputerName $inputData.host -SessionOption $option -Credential $credential -OperationTimeoutSec 15
+} else { $session=New-CimSession -ComputerName $inputData.host -SessionOption $option -OperationTimeoutSec 15 }
+try {
+ $os=Get-CimInstance -CimSession $session -ClassName Win32_OperatingSystem
+ $cpu=Get-CimInstance -CimSession $session -ClassName Win32_Processor | Select-Object -First 1
+ $disks=@(Get-CimInstance -CimSession $session -ClassName Win32_LogicalDisk -Filter 'DriveType=3' | Select-Object DeviceID,Size,FreeSpace)
+
+ $packages=@()
+ foreach($root in @('SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall','SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall')) {
+  $keys=Invoke-CimMethod -CimSession $session -Namespace root/default -ClassName StdRegProv -MethodName EnumKey -Arguments @{hDefKey=[uint32]2147483650;sSubKeyName=$root}
+  if ($keys.ReturnValue -ne 0 -and $keys.ReturnValue -ne 2) { throw 'Не удалось прочитать реестр установленных программ' }
+  foreach($key in $keys.sNames) {
+   $path=$root+'\'+$key
+   $name=(Invoke-CimMethod -CimSession $session -Namespace root/default -ClassName StdRegProv -MethodName GetStringValue -Arguments @{hDefKey=[uint32]2147483650;sSubKeyName=$path;sValueName='DisplayName'}).sValue
+   if (-not $name) { continue }
+   $version=(Invoke-CimMethod -CimSession $session -Namespace root/default -ClassName StdRegProv -MethodName GetStringValue -Arguments @{hDefKey=[uint32]2147483650;sSubKeyName=$path;sValueName='DisplayVersion'}).sValue
+   $publisher=(Invoke-CimMethod -CimSession $session -Namespace root/default -ClassName StdRegProv -MethodName GetStringValue -Arguments @{hDefKey=[uint32]2147483650;sSubKeyName=$path;sValueName='Publisher'}).sValue
+   $packages+=@{name=$name;version=$version;vendor=$publisher}
+  }
+ }
+ @{system=@{hostname=$os.CSName;os=$os.Caption;memory_bytes=[uint64]$os.TotalVisibleMemorySize*1024;cpu=$cpu.Name;disks=$disks};packages=$packages;inventory_complete=$true;note='Список ПО получен из реестра компьютера; программы без регистрации могут отсутствовать'} | ConvertTo-Json -Depth 6 -Compress
+} finally { Remove-CimSession $session }
+'''
+
+def collect_wmi(host,username,password):
+ encoded=base64.b64encode(WMI_SCRIPT.encode('utf-16le')).decode('ascii')
+ payload=json.dumps({'host':host,'username':username or '', 'password':password or ''},ensure_ascii=True)
+ try:
+  completed=subprocess.run(['powershell.exe','-NoProfile','-NonInteractive','-EncodedCommand',encoded],input=payload,text=True,encoding='utf-8',capture_output=True,timeout=120,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+ except (OSError,subprocess.TimeoutExpired) as exc:raise ValueError('Не удалось выполнить WMI-аудит: соединение недоступно или истекло время ожидания') from exc
+ if completed.returncode:raise ValueError('WMI-аудит не выполнен: проверьте доступ DCOM, права учётной записи и доступ к реестру')
+ if len(completed.stdout)>4_000_000:raise ValueError('Результат WMI-аудита превышает 4 МБ')
+ try:return json.loads(completed.stdout)
+ except ValueError as exc:raise ValueError('Некорректный результат WMI-аудита') from exc
+
+def collect_ssh(host,username,password,os_type):
+ import paramiko
+ if not username:raise ValueError('Укажите имя пользователя SSH')
+ client=paramiko.SSHClient();client.load_system_host_keys();client.set_missing_host_key_policy(paramiko.RejectPolicy())
+ try:
+  client.connect(hostname=host,username=username,password=password or None,timeout=8,banner_timeout=8,auth_timeout=8,look_for_keys=not bool(password),allow_agent=not bool(password))
+  command='powershell -NoProfile -NonInteractive -EncodedCommand '+base64.b64encode(WINDOWS_SSH_SCRIPT.encode('utf-16le')).decode('ascii') if os_type=='windows' else LINUX_COMMAND
+  _,out,err=client.exec_command(command,timeout=30)
+  output=out.read(1024*1024+1)
+  if len(output)>1024*1024:raise ValueError('Результат аудита превышает 1 МБ')
+  if out.channel.recv_exit_status()!=0:raise ValueError('Команда аудита завершилась с ошибкой')
+  text=output.decode('utf-8','replace')
+  if os_type=='windows':return json.loads(text)
+  fields={};packages=[]
+  for line in text.splitlines():
+   parts=line.split('\t',2)
+   if parts[0]=='PKG' and len(parts)==3:packages.append({'name':parts[1],'version':parts[2]})
+   elif len(parts)>=2:fields[parts[0]]=parts[1]
+  if fields.pop('INVENTORY_COMPLETE',None)!='true':raise ValueError('Инвентаризация ПО не завершена')
+  return {'system':fields,'packages':packages,'inventory_complete':True,'note':'Пакетные имена и версии требуют подтверждённого сопоставления с производителем/CPE'}
+ finally:client.close()
+
+def check_port(host,port):
+ try:
+  with socket.create_connection((host,port),timeout=4):return {'port':port,'reachable':True}
+ except OSError:return {'port':port,'reachable':False,'note':'Закрыт, фильтруется или узел недоступен'}
+
+

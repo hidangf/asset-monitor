@@ -1,0 +1,33 @@
+"""Import a fixed NVD 2.0 JSON snapshot; no network access is performed."""
+import argparse,json
+from pathlib import Path
+from .db import Base,SessionLocal,engine
+from .models import CpeRule,CpeBounds,CveConfiguration,Vulnerability,Remediation
+from .audit import record
+def cpe_parts(criteria):
+ p=criteria.split(":");return (p[3],p[4]) if len(p)>=6 and p[:2]==["cpe","2.3"] else None
+def matches(nodes):
+ for node in nodes:
+  for m in node.get("cpeMatch",[]):yield node.get("operator","OR"),m
+  yield from matches(node.get("nodes",[]))
+def import_payload(data,db):
+ count=0
+ for item in data.get("vulnerabilities",[]):
+  cve=item["cve"];raw=list(matches(cve.get("configurations",[])));valid=[(op,m,cpe_parts(m.get("criteria",""))) for op,m in raw if m.get("vulnerable") and cpe_parts(m.get("criteria",""))]
+  if not valid:continue
+  metrics=cve.get("metrics",{});score=next((float(metrics[x][0]["cvssData"]["baseScore"]) for x in ("cvssMetricV40","cvssMetricV31","cvssMetricV30") if metrics.get(x)),0.0);vendor,product=valid[0][2]
+  db.merge(Vulnerability(cve_id=cve["id"],vendor=vendor,product=product,cvss=score,epss=0,kev=False,impact="CIA",conditions="CPE rules retained separately",description=(cve.get("descriptions") or [{"value":"No description"}])[0]["value"],snapshot=data.get("timestamp","fixed-nvd-snapshot")))
+  db.merge(CveConfiguration(cve_id=cve['id'],raw_json=json.dumps(cve.get('configurations',[]),ensure_ascii=False)))
+  if not db.get(Remediation,cve['id']):db.add(Remediation(cve_id=cve['id'],guidance='Проверьте бюллетень производителя и установите рекомендованное исправление. Если исправление недоступно, примените указанные производителем меры снижения риска.',source='https://nvd.nist.gov/vuln/detail/'+cve['id']))
+  old_ids=[x.id for x in db.query(CpeRule).filter_by(cve_id=cve['id'])]
+  if old_ids:db.query(CpeBounds).filter(CpeBounds.rule_id.in_(old_ids)).delete(synchronize_session=False)
+  db.query(CpeRule).filter_by(cve_id=cve['id']).delete()
+  for op,m,(vendor,product) in valid:
+   rule=CpeRule(cve_id=cve['id'],vendor=vendor,product=product,version_start=m.get('versionStartIncluding') or m.get('versionStartExcluding'),version_end=m.get('versionEndIncluding') or m.get('versionEndExcluding'),end_inclusive=bool(m.get('versionEndIncluding')),node_operator=op,criteria=m['criteria']);db.add(rule);db.flush()
+   parts=m['criteria'].split(':');exact=parts[5] if len(parts)>5 and parts[5] not in ('*','-') else None
+   db.add(CpeBounds(rule_id=rule.id,start_exclusive=bool(m.get('versionStartExcluding')),exact_version=exact));count+=1
+ record(db,"nvd_import",cpe_rules=count,snapshot=data.get("timestamp","fixed-nvd-snapshot"));db.commit();return count
+def import_file(path,db):return import_payload(json.loads(Path(path).read_text(encoding="utf-8")),db)
+if __name__=="__main__":
+ p=argparse.ArgumentParser();p.add_argument("file");a=p.parse_args();Base.metadata.create_all(engine);db=SessionLocal();print(f"Imported {import_file(a.file,db)} CPE rules")
+
