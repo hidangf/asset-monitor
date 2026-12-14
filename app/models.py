@@ -21,7 +21,7 @@ class WebObservation(Base):
 class AuditEvent(Base):
  __tablename__="audit_events";id=Column(Integer,primary_key=True);event_type=Column(String(64),nullable=False);details=Column(Text,nullable=False);created_at=Column(DateTime,default=datetime.utcnow)
 class AssetConnection(Base):
- __tablename__="asset_connections";asset_id=Column(Integer,ForeignKey("assets.id"),primary_key=True);connection_type=Column(String(16),nullable=False);username=Column(String(100),nullable=True)
+ __tablename__="asset_connections";asset_id=Column(Integer,ForeignKey("assets.id"),primary_key=True);connection_type=Column(String(16),nullable=False);username=Column(String(100),nullable=True);ssh_host_fingerprint=Column(String(64),nullable=True)
 class AuditRun(Base):
  __tablename__='audit_runs';id=Column(Integer,primary_key=True);asset_id=Column(Integer,ForeignKey('assets.id'),nullable=False);method=Column(String(16),nullable=False);status=Column(String(20),nullable=False);details=Column(Text,nullable=False);created_at=Column(DateTime,default=datetime.utcnow)
 class AssetSecret(Base):

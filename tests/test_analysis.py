@@ -9,7 +9,7 @@ from app.web_safe import origin
 from app.inventory_import import load_payload
 from app.secrets_store import encrypt,decrypt
 from app.analysis import compare,upstream_fixed
-from app.collect import collect_wmi,collect_ssh
+from app.collect import collect_wmi,collect_ssh,ssh_host_fingerprint,PinnedHostKeyPolicy
 from app.curated_catalog import seed
 from unittest.mock import patch,Mock
 from app.main import add_asset,add_software,app,analysis_report,home,printable_report,delete_asset,asset_analyze,catalog_export,asset_export,update_credentials,batch_audit,allowed_request
@@ -120,9 +120,20 @@ class AnalysisTests(unittest.TestCase):
   self.assertEqual(audit.call_count,2);self.assertIn('failed=',response.headers['location'])
  def test_ssh_output_without_complete_marker_is_rejected(self):
   import sys,types
-  client=Mock();out=Mock();out.read.return_value=b'PKG\tcurl\t8.3.0\n';out.channel.recv_exit_status.return_value=0;client.exec_command.return_value=(None,out,Mock());module=types.SimpleNamespace(SSHClient=Mock(return_value=client),RejectPolicy=Mock())
+  client=Mock();out=Mock();out.read.return_value=b'PKG\tcurl\t8.3.0\n';out.channel.recv_exit_status.return_value=0;client.exec_command.return_value=(None,out,Mock());module=types.SimpleNamespace(SSHClient=Mock(return_value=client),RejectPolicy=Mock(),AutoAddPolicy=Mock())
   with patch.dict(sys.modules,{'paramiko':module}):
    with self.assertRaisesRegex(ValueError,'не завершена'):collect_ssh('192.0.2.1','user','', 'linux')
+ def test_pinned_ssh_host_key_is_checked_without_known_hosts(self):
+  key=Mock();key.asbytes.return_value=b'training-host-key';key.get_name.return_value='ssh-ed25519'
+  fingerprint=ssh_host_fingerprint(key);self.assertTrue(fingerprint.startswith('SHA256:'))
+  PinnedHostKeyPolicy(fingerprint).missing_host_key(Mock(),'192.0.2.1',key)
+  other=Mock();other.asbytes.return_value=b'other-host-key';other.get_name.return_value='ssh-ed25519'
+  with self.assertRaisesRegex(ValueError,'не совпадает'):PinnedHostKeyPolicy(fingerprint).missing_host_key(Mock(),'192.0.2.1',other)
+ def test_first_ssh_audit_pins_observed_server_key(self):
+  self.db.add(AssetConnection(asset_id=1,connection_type='ssh',username='lab'));self.db.commit()
+  result={'system':{},'inventory_complete':True,'ssh_host_fingerprint':'SHA256:trainingServerKey','packages':[]}
+  with patch('app.main.collect_ssh',return_value=result) as collect:asset_analyze(1,password='',db=self.db)
+  self.assertEqual(collect.call_args.args[-1],None);self.assertEqual(self.db.get(AssetConnection,1).ssh_host_fingerprint,'SHA256:trainingServerKey')
  def test_nvd_preserves_nested_configuration_and_environment(self):
   tree=[{'operator':'AND','nodes':[{'operator':'OR','cpeMatch':[{'vulnerable':True,'criteria':'cpe:2.3:a:acme:portal:*:*:*:*:*:*:*:*'},{'vulnerable':False,'criteria':'cpe:2.3:o:acme:platform:*:*:*:*:*:*:*:*'}]}]}]
   import_payload({'vulnerabilities':[{'cve':{'id':'CVE-2026-9876','configurations':tree}}]},self.db)

@@ -5,6 +5,7 @@ from fastapi import Depends,FastAPI,Form,Request,HTTPException,UploadFile,File
 from fastapi.responses import HTMLResponse,RedirectResponse,Response,PlainTextResponse
 from fastapi.templating import Jinja2Templates
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import inspect,text
 from sqlalchemy.orm import Session
 from .db import Base,engine,get_db,SessionLocal
 from .models import Asset,Finding,Software,Vulnerability,WebObservation,AuditEvent,AssetConnection,AuditRun,AssetSecret,Remediation,AuditSoftware,CpeRule,CpeBounds,CveConfiguration
@@ -17,8 +18,11 @@ from .collect import collect_ssh,collect_wmi,check_port
 from .secrets_store import encrypt,decrypt
 from .system_view import present,os_family
 from .curated_catalog import seed
-app=FastAPI(title="Asset Monitor",version="2.0");Base.metadata.create_all(engine)
+app=FastAPI(title="Asset Monitor",version="2.1");Base.metadata.create_all(engine)
+if 'ssh_host_fingerprint' not in {column['name'] for column in inspect(engine).get_columns('asset_connections')}:
+ with engine.begin() as connection:connection.execute(text('ALTER TABLE asset_connections ADD COLUMN ssh_host_fingerprint VARCHAR(64)'))
 app.mount("/static",StaticFiles(directory="app/static"),name="static");tpl=Jinja2Templates(directory="app/templates")
+def clean_ssh_fingerprint(value):return value.strip() or None if isinstance(value,str) else None
 def allowed_request(request):
  try:
   host=urlsplit(str(request.url));source=request.headers.get('origin') or request.headers.get('referer')
@@ -47,10 +51,12 @@ def home(request:Request,db:Session=Depends(get_db)):
 @app.get('/assets/new')
 def asset_new(request:Request):return tpl.TemplateResponse(request,'asset_form.html',{'page':'assets'})
 @app.post('/assets/new')
-def asset_create(name:str=Form(...),address:str=Form(...),purpose:str=Form(''),os_type:str=Form('unknown'),criticality:int=Form(3),exposure:str=Form('internal'),connection_type:str=Form('web'),username:str=Form(''),password:str=Form(''),db:Session=Depends(get_db)):
+def asset_create(name:str=Form(...),address:str=Form(...),purpose:str=Form(''),os_type:str=Form('unknown'),criticality:int=Form(3),exposure:str=Form('internal'),connection_type:str=Form('web'),username:str=Form(''),password:str=Form(''),ssh_host_fingerprint:str=Form(''),db:Session=Depends(get_db)):
  if not name.strip() or not address.strip() or not 1<=criticality<=5 or exposure not in ('internal','external') or connection_type not in ('ssh','wmi','rdp','web'):raise HTTPException(400,'Проверьте поля актива')
  if db.query(Asset).filter_by(ip_address=address.strip()).first():raise HTTPException(400,'Такой адрес уже существует')
- a=Asset(name=name.strip(),ip_address=address.strip(),purpose=purpose.strip(),os_type=os_type,criticality=criticality,exposure=exposure);db.add(a);db.flush();db.add(AssetConnection(asset_id=a.id,connection_type=connection_type,username=username.strip() or None))
+ fingerprint=clean_ssh_fingerprint(ssh_host_fingerprint)
+ if fingerprint and (not fingerprint.startswith('SHA256:') or len(fingerprint)>64):raise HTTPException(400,'Укажите SSH-отпечаток в формате SHA256:...')
+ a=Asset(name=name.strip(),ip_address=address.strip(),purpose=purpose.strip(),os_type=os_type,criticality=criticality,exposure=exposure);db.add(a);db.flush();db.add(AssetConnection(asset_id=a.id,connection_type=connection_type,username=username.strip() or None,ssh_host_fingerprint=fingerprint))
  if password and connection_type!='web':db.add(AssetSecret(asset_id=a.id,ciphertext=encrypt(password)))
  db.commit();return RedirectResponse(f'/assets/{a.id}',303)
 @app.get('/assets/{asset_id}')
@@ -100,7 +106,7 @@ def update_exposure(asset_id:int,exposure:str=Form(...),db:Session=Depends(get_d
  analyze(db,asset_id)
  return RedirectResponse(f'/assets/{asset_id}',303)
 @app.post('/assets/{asset_id}/credentials')
-def update_credentials(asset_id:int,connection_type:str=Form(...),username:str=Form(''),password:str=Form(''),db:Session=Depends(get_db)):
+def update_credentials(asset_id:int,connection_type:str=Form(...),username:str=Form(''),password:str=Form(''),ssh_host_fingerprint:str=Form(''),db:Session=Depends(get_db)):
  if not db.get(Asset,asset_id):raise HTTPException(404,'Актив не найден')
  if connection_type not in ('web','ssh','wmi','rdp'):raise HTTPException(400,'Неизвестный тип подключения')
  previous=db.get(AssetConnection,asset_id);new_username=username.strip() or None
@@ -108,7 +114,9 @@ def update_credentials(asset_id:int,connection_type:str=Form(...),username:str=F
  if changed or connection_type=='web':
   secret=db.get(AssetSecret,asset_id)
   if secret:db.delete(secret);db.flush()
- db.merge(AssetConnection(asset_id=asset_id,connection_type=connection_type,username=new_username))
+ fingerprint=clean_ssh_fingerprint(ssh_host_fingerprint)
+ if fingerprint and (not fingerprint.startswith('SHA256:') or len(fingerprint)>64):raise HTTPException(400,'Укажите SSH-отпечаток в формате SHA256:...')
+ db.merge(AssetConnection(asset_id=asset_id,connection_type=connection_type,username=new_username,ssh_host_fingerprint=fingerprint))
  if password and connection_type!='web':db.merge(AssetSecret(asset_id=asset_id,ciphertext=encrypt(password)))
  db.commit();return RedirectResponse(f'/assets/{asset_id}',303)
 @app.post('/assets/{asset_id}/analyze')
@@ -124,7 +132,9 @@ def asset_analyze(asset_id:int,password:str=Form(''),db:Session=Depends(get_db))
    db.add(WebObservation(asset_id=asset.id,url=url,status_code=result['status_code'],content_type=result['content_type'],bytes_observed=result['bytes_observed'],page_title=result.get('title'),security_headers=json.dumps(result['security_headers'])))
   elif conn.connection_type in ('ssh','wmi'):
    secret=db.get(AssetSecret,asset_id);credential=password or (decrypt(secret.ciphertext) if secret else '')
-   result=collect_ssh(asset.ip_address,conn.username,credential,asset.os_type) if conn.connection_type=='ssh' else collect_wmi(asset.ip_address,conn.username,credential)
+   result=collect_ssh(asset.ip_address,conn.username,credential,asset.os_type,conn.ssh_host_fingerprint) if conn.connection_type=='ssh' else collect_wmi(asset.ip_address,conn.username,credential)
+   if conn.connection_type=='ssh' and not conn.ssh_host_fingerprint and result.get('ssh_host_fingerprint'):
+    conn.ssh_host_fingerprint=result['ssh_host_fingerprint']
    detected=os_family(present(result))
    if detected:asset.os_type=detected
    for package in result.get('packages',[]):
