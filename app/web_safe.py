@@ -24,7 +24,7 @@ def validate(url):
  allowed={x.strip().rstrip("/").lower() for x in os.getenv("ASSET_MONITOR_ALLOWED_ORIGINS","").split(",") if x.strip()}
  if origin(url) not in allowed:raise PermissionError("Target origin is not in ASSET_MONITOR_ALLOWED_ORIGINS")
 def check(url,method="GET"):
- origin(url)
+ validate(url)
  if method not in ("GET","HEAD"):raise ValueError("Only GET and HEAD are allowed")
  req=Request(url,method=method,headers={"User-Agent":"AssetMonitor-Coursework/2.0","Accept":"text/html,application/xhtml+xml"})
  start=time.monotonic()

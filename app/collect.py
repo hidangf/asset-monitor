@@ -26,10 +26,14 @@ try {
   if ($keys.ReturnValue -ne 0 -and $keys.ReturnValue -ne 2) { throw 'Не удалось прочитать реестр установленных программ' }
   foreach($key in $keys.sNames) {
    $path=$root+'\'+$key
-   $name=(Invoke-CimMethod -CimSession $session -Namespace root/default -ClassName StdRegProv -MethodName GetStringValue -Arguments @{hDefKey=[uint32]2147483650;sSubKeyName=$path;sValueName='DisplayName'}).sValue
+   $values=@{}
+   foreach($field in @('DisplayName','DisplayVersion','Publisher')) {
+    $value=Invoke-CimMethod -CimSession $session -Namespace root/default -ClassName StdRegProv -MethodName GetStringValue -Arguments @{hDefKey=[uint32]2147483650;sSubKeyName=$path;sValueName=$field}
+    if ($value.ReturnValue -ne 0 -and $value.ReturnValue -ne 2) { throw 'Не удалось прочитать запись реестра установленных программ' }
+    $values[$field]=$value.sValue
+   }
+   $name=$values['DisplayName']; $version=$values['DisplayVersion']; $publisher=$values['Publisher']
    if (-not $name) { continue }
-   $version=(Invoke-CimMethod -CimSession $session -Namespace root/default -ClassName StdRegProv -MethodName GetStringValue -Arguments @{hDefKey=[uint32]2147483650;sSubKeyName=$path;sValueName='DisplayVersion'}).sValue
-   $publisher=(Invoke-CimMethod -CimSession $session -Namespace root/default -ClassName StdRegProv -MethodName GetStringValue -Arguments @{hDefKey=[uint32]2147483650;sSubKeyName=$path;sValueName='Publisher'}).sValue
    $packages+=@{name=$name;version=$version;vendor=$publisher}
   }
  }

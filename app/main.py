@@ -47,10 +47,10 @@ def home(request:Request,db:Session=Depends(get_db)):
 @app.get('/assets/new')
 def asset_new(request:Request):return tpl.TemplateResponse(request,'asset_form.html',{'page':'assets'})
 @app.post('/assets/new')
-def asset_create(name:str=Form(...),address:str=Form(...),purpose:str=Form(''),os_type:str=Form('unknown'),criticality:int=Form(3),connection_type:str=Form('web'),username:str=Form(''),password:str=Form(''),db:Session=Depends(get_db)):
- if not name.strip() or not address.strip() or not 1<=criticality<=5 or connection_type not in ('ssh','wmi','rdp','web'):raise HTTPException(400,'Проверьте поля актива')
+def asset_create(name:str=Form(...),address:str=Form(...),purpose:str=Form(''),os_type:str=Form('unknown'),criticality:int=Form(3),exposure:str=Form('internal'),connection_type:str=Form('web'),username:str=Form(''),password:str=Form(''),db:Session=Depends(get_db)):
+ if not name.strip() or not address.strip() or not 1<=criticality<=5 or exposure not in ('internal','external') or connection_type not in ('ssh','wmi','rdp','web'):raise HTTPException(400,'Проверьте поля актива')
  if db.query(Asset).filter_by(ip_address=address.strip()).first():raise HTTPException(400,'Такой адрес уже существует')
- a=Asset(name=name.strip(),ip_address=address.strip(),purpose=purpose.strip(),os_type=os_type,criticality=criticality,exposure='internal');db.add(a);db.flush();db.add(AssetConnection(asset_id=a.id,connection_type=connection_type,username=username.strip() or None))
+ a=Asset(name=name.strip(),ip_address=address.strip(),purpose=purpose.strip(),os_type=os_type,criticality=criticality,exposure=exposure);db.add(a);db.flush();db.add(AssetConnection(asset_id=a.id,connection_type=connection_type,username=username.strip() or None))
  if password and connection_type!='web':db.add(AssetSecret(asset_id=a.id,ciphertext=encrypt(password)))
  db.commit();return RedirectResponse(f'/assets/{a.id}',303)
 @app.get('/assets/{asset_id}')
@@ -59,6 +59,11 @@ def asset_detail(asset_id:int,request:Request,db:Session=Depends(get_db)):
  if not asset:raise HTTPException(404,'Актив не найден')
  audits=db.query(AuditRun).filter_by(asset_id=asset_id).order_by(AuditRun.created_at.desc(),AuditRun.id.desc()).all()
  systems={a.id:present(a.details) for a in audits}
+ errors={}
+ for audit in audits:
+  if audit.status=='failed':
+   try:errors[audit.id]=json.loads(audit.details).get('error','Ошибка аудита')
+   except (TypeError,ValueError,AttributeError):errors[audit.id]='Ошибка аудита'
  latest=next(((a,systems[a.id]) for a in audits if a.status=='success' and systems[a.id] and any(systems[a.id].values())),None)
  latest_snapshots={};seen_methods=set()
  for audit in audits:
@@ -68,7 +73,7 @@ def asset_detail(asset_id:int,request:Request,db:Session=Depends(get_db)):
   except (TypeError,ValueError):continue
   if data.get('inventory_snapshot') is True:latest_snapshots[audit.method]={x.software_id for x in db.query(AuditSoftware).filter_by(audit_id=audit.id)}
  stale_software={s.id for s in asset.software if s.source in latest_snapshots and s.id not in latest_snapshots[s.source]}
- return tpl.TemplateResponse(request,'asset_detail.html',{'page':'assets','asset':asset,'connection':db.get(AssetConnection,asset_id),'findings':db.query(Finding).filter(Finding.asset_id==asset_id,Finding.status!='not_affected').all(),'observations':db.query(WebObservation).filter_by(asset_id=asset_id).order_by(WebObservation.observed_at.desc()).all(),'audits':audits,'systems':systems,'latest_system':latest,'stale_software':stale_software,'remediations':{x.cve_id:x for x in db.query(Remediation)}})
+ return tpl.TemplateResponse(request,'asset_detail.html',{'page':'assets','asset':asset,'connection':db.get(AssetConnection,asset_id),'findings':db.query(Finding).filter(Finding.asset_id==asset_id,Finding.status!='not_affected').all(),'observations':db.query(WebObservation).filter_by(asset_id=asset_id).order_by(WebObservation.observed_at.desc()).all(),'audits':audits,'systems':systems,'errors':errors,'latest_system':latest,'stale_software':stale_software,'remediations':{x.cve_id:x for x in db.query(Remediation)}})
 @app.post('/assets/{asset_id}/delete')
 def delete_asset(asset_id:int,db:Session=Depends(get_db)):
  asset=db.get(Asset,asset_id)
@@ -86,6 +91,14 @@ def remediation_update(cve_id:str,asset_id:int=Form(...),guidance:str=Form(...),
  if not db.get(Vulnerability,cve_id) or not db.get(Asset,asset_id):raise HTTPException(404,'Запись не найдена')
  if not guidance.strip():raise HTTPException(400,'Укажите способ устранения')
  db.merge(Remediation(cve_id=cve_id,guidance=guidance.strip(),source=source.strip() or None));db.commit();return RedirectResponse(f'/assets/{asset_id}',303)
+@app.post('/assets/{asset_id}/exposure')
+def update_exposure(asset_id:int,exposure:str=Form(...),db:Session=Depends(get_db)):
+ asset=db.get(Asset,asset_id)
+ if not asset:raise HTTPException(404,'Актив не найден')
+ if exposure not in ('internal','external'):raise HTTPException(400,'Неизвестный тип доступности')
+ asset.exposure=exposure
+ analyze(db,asset_id)
+ return RedirectResponse(f'/assets/{asset_id}',303)
 @app.post('/assets/{asset_id}/credentials')
 def update_credentials(asset_id:int,connection_type:str=Form(...),username:str=Form(''),password:str=Form(''),db:Session=Depends(get_db)):
  if not db.get(Asset,asset_id):raise HTTPException(404,'Актив не найден')
