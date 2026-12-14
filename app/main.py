@@ -1,274 +1,1017 @@
-import csv,io,ipaddress,json
+import csv, io, ipaddress, json
 from datetime import datetime
 from urllib.parse import urlsplit
-from fastapi import Depends,FastAPI,Form,Request,HTTPException,UploadFile,File
-from fastapi.responses import HTMLResponse,RedirectResponse,Response,PlainTextResponse
+from fastapi import Depends, FastAPI, Form, Request, HTTPException, UploadFile, File
+from fastapi.responses import (
+    HTMLResponse,
+    RedirectResponse,
+    Response,
+    PlainTextResponse,
+)
 from fastapi.templating import Jinja2Templates
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import inspect,text
+from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
-from .db import Base,engine,get_db,SessionLocal
-from .models import Asset,Finding,Software,Vulnerability,WebObservation,AuditEvent,AssetConnection,AuditRun,AssetSecret,Remediation,AuditSoftware,CpeRule,CpeBounds,CveConfiguration
+from .db import Base, engine, get_db, SessionLocal
+from .models import (
+    Asset,
+    Finding,
+    Software,
+    Vulnerability,
+    WebObservation,
+    AuditEvent,
+    AssetConnection,
+    AuditRun,
+    AssetSecret,
+    Remediation,
+    AuditSoftware,
+    CpeRule,
+    CpeBounds,
+    CveConfiguration,
+)
 from .analysis import analyze
 from .web_safe import check
 from .inventory_import import load_payload
 from .nvd_import import import_payload
 from .audit import record
-from .collect import collect_ssh,collect_wmi,check_port
-from .secrets_store import encrypt,decrypt
-from .system_view import present,os_family
+from .collect import collect_ssh, collect_wmi, check_port
+from .secrets_store import encrypt, decrypt
+from .system_view import present, os_family
 from .curated_catalog import seed
-app=FastAPI(title="Asset Monitor",version="2.1");Base.metadata.create_all(engine)
-if 'ssh_host_fingerprint' not in {column['name'] for column in inspect(engine).get_columns('asset_connections')}:
- with engine.begin() as connection:connection.execute(text('ALTER TABLE asset_connections ADD COLUMN ssh_host_fingerprint VARCHAR(64)'))
-app.mount("/static",StaticFiles(directory="app/static"),name="static");tpl=Jinja2Templates(directory="app/templates")
-def clean_ssh_fingerprint(value):return value.strip() or None if isinstance(value,str) else None
+
+app = FastAPI(title="Asset Monitor", version="2.1")
+Base.metadata.create_all(engine)
+if 'ssh_host_fingerprint' not in {
+    column['name'] for column in inspect(engine).get_columns('asset_connections')
+}:
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                'ALTER TABLE asset_connections ADD COLUMN ssh_host_fingerprint VARCHAR(64)'
+            )
+        )
+app.mount("/static", StaticFiles(directory="app/static"), name="static")
+tpl = Jinja2Templates(directory="app/templates")
+
+
+def clean_ssh_fingerprint(value):
+    return value.strip() or None if isinstance(value, str) else None
+
+
 def allowed_request(request):
- try:
-  host=urlsplit(str(request.url));source=request.headers.get('origin') or request.headers.get('referer')
-  if host.hostname not in ('127.0.0.1','localhost','::1'):return False
-  if request.method in ('GET','HEAD','OPTIONS'):return True
-  if not source or source=='null':return False
-  origin=urlsplit(source)
-  return origin.scheme==host.scheme and origin.hostname==host.hostname and (origin.port or (443 if origin.scheme=='https' else 80))==(host.port or (443 if host.scheme=='https' else 80))
- except ValueError:return False
+    try:
+        host = urlsplit(str(request.url))
+        source = request.headers.get('origin') or request.headers.get('referer')
+        if host.hostname not in ('127.0.0.1', 'localhost', '::1'):
+            return False
+        if request.method in ('GET', 'HEAD', 'OPTIONS'):
+            return True
+        if not source or source == 'null':
+            return False
+        origin = urlsplit(source)
+        return (
+            origin.scheme == host.scheme
+            and origin.hostname == host.hostname
+            and (origin.port or (443 if origin.scheme == 'https' else 80))
+            == (host.port or (443 if host.scheme == 'https' else 80))
+        )
+    except ValueError:
+        return False
+
+
 @app.middleware('http')
-async def protect_local_app(request:Request,call_next):
- if not allowed_request(request):return PlainTextResponse('Запрос отклонён: откройте приложение по локальному адресу и повторите действие.',status_code=403)
- return await call_next(request)
+async def protect_local_app(request: Request, call_next):
+    if not allowed_request(request):
+        return PlainTextResponse(
+            'Запрос отклонён: откройте приложение по локальному адресу и повторите действие.',
+            status_code=403,
+        )
+    return await call_next(request)
+
+
 @app.on_event('startup')
 def load_catalog():
- db=SessionLocal()
- try:seed(db)
- finally:db.close()
-@app.get("/",response_class=HTMLResponse)
-def home(request:Request,db:Session=Depends(get_db)):
- findings=db.query(Finding).order_by(Finding.priority.desc()).all()
- summary={"assets":db.query(Asset).count(),"software":db.query(Software).count(),"cves":db.query(Vulnerability).count(),"confirmed":sum(x.status=="confirmed" for x in findings),"not_affected":sum(x.status=="not_affected" for x in findings),"insufficient_data":sum(x.status=="insufficient_data" for x in findings)}
- page=request.query_params.get("page","assets")
- if page not in ("assets","analysis","imports","web","reports"): page="assets"
- return tpl.TemplateResponse(request,"dashboard.html",{"assets":db.query(Asset).all(),"findings":findings,"web_observations":db.query(WebObservation).order_by(WebObservation.observed_at.desc()).all(),"summary":summary,"top_findings":findings[:5],"page":page,"remediations":{x.cve_id:x for x in db.query(Remediation)},"done":request.query_params.get('done'),"batch_success":request.query_params.get('success','0'),"batch_failed":request.query_params.get('failed','0')})
-@app.get('/assets/new')
-def asset_new(request:Request):return tpl.TemplateResponse(request,'asset_form.html',{'page':'assets'})
-@app.post('/assets/new')
-def asset_create(name:str=Form(...),address:str=Form(...),purpose:str=Form(''),os_type:str=Form('unknown'),criticality:int=Form(3),exposure:str=Form('internal'),connection_type:str=Form('web'),username:str=Form(''),password:str=Form(''),ssh_host_fingerprint:str=Form(''),db:Session=Depends(get_db)):
- if not name.strip() or not address.strip() or not 1<=criticality<=5 or exposure not in ('internal','external') or connection_type not in ('ssh','wmi','rdp','web'):raise HTTPException(400,'Проверьте поля актива')
- if db.query(Asset).filter_by(ip_address=address.strip()).first():raise HTTPException(400,'Такой адрес уже существует')
- fingerprint=clean_ssh_fingerprint(ssh_host_fingerprint)
- if fingerprint and (not fingerprint.startswith('SHA256:') or len(fingerprint)>64):raise HTTPException(400,'Укажите SSH-отпечаток в формате SHA256:...')
- a=Asset(name=name.strip(),ip_address=address.strip(),purpose=purpose.strip(),os_type=os_type,criticality=criticality,exposure=exposure);db.add(a);db.flush();db.add(AssetConnection(asset_id=a.id,connection_type=connection_type,username=username.strip() or None,ssh_host_fingerprint=fingerprint))
- if password and connection_type!='web':db.add(AssetSecret(asset_id=a.id,ciphertext=encrypt(password)))
- db.commit();return RedirectResponse(f'/assets/{a.id}',303)
-@app.get('/assets/{asset_id}')
-def asset_detail(asset_id:int,request:Request,db:Session=Depends(get_db)):
- asset=db.get(Asset,asset_id)
- if not asset:raise HTTPException(404,'Актив не найден')
- audits=db.query(AuditRun).filter_by(asset_id=asset_id).order_by(AuditRun.created_at.desc(),AuditRun.id.desc()).all()
- systems={a.id:present(a.details) for a in audits}
- errors={}
- for audit in audits:
-  if audit.status=='failed':
-   try:errors[audit.id]=json.loads(audit.details).get('error','Ошибка аудита')
-   except (TypeError,ValueError,AttributeError):errors[audit.id]='Ошибка аудита'
- latest=next(((a,systems[a.id]) for a in audits if a.status=='success' and systems[a.id] and any(systems[a.id].values())),None)
- latest_snapshots={};seen_methods=set()
- for audit in audits:
-  if audit.status!='success' or audit.method not in ('ssh','wmi') or audit.method in seen_methods:continue
-  seen_methods.add(audit.method)
-  try:data=json.loads(audit.details)
-  except (TypeError,ValueError):continue
-  if data.get('inventory_snapshot') is True:latest_snapshots[audit.method]={x.software_id for x in db.query(AuditSoftware).filter_by(audit_id=audit.id)}
- stale_software={s.id for s in asset.software if s.source in latest_snapshots and s.id not in latest_snapshots[s.source]}
- return tpl.TemplateResponse(request,'asset_detail.html',{'page':'assets','asset':asset,'connection':db.get(AssetConnection,asset_id),'findings':db.query(Finding).filter(Finding.asset_id==asset_id,Finding.status!='not_affected').all(),'observations':db.query(WebObservation).filter_by(asset_id=asset_id).order_by(WebObservation.observed_at.desc()).all(),'audits':audits,'systems':systems,'errors':errors,'latest_system':latest,'stale_software':stale_software,'remediations':{x.cve_id:x for x in db.query(Remediation)}})
-@app.post('/assets/{asset_id}/delete')
-def delete_asset(asset_id:int,db:Session=Depends(get_db)):
- asset=db.get(Asset,asset_id)
- if not asset:raise HTTPException(404,'Актив не найден')
- audit_ids=[a.id for a in db.query(AuditRun).filter_by(asset_id=asset_id)]
- if audit_ids:db.query(AuditSoftware).filter(AuditSoftware.audit_id.in_(audit_ids)).delete(synchronize_session=False)
- for model in (Finding,WebObservation,AuditRun,AssetSecret,AssetConnection,Software):db.query(model).filter_by(asset_id=asset_id).delete(synchronize_session=False)
- for event in db.query(AuditEvent).all():
-  try:details=json.loads(event.details)
-  except (TypeError,ValueError):continue
-  if details.get('asset_id')==asset_id or details.get('ip_address')==asset.ip_address:db.delete(event)
- db.delete(asset);db.commit();return RedirectResponse('/',303)
-@app.post('/cve/{cve_id}/remediation')
-def remediation_update(cve_id:str,asset_id:int=Form(...),guidance:str=Form(...),source:str=Form(''),db:Session=Depends(get_db)):
- if not db.get(Vulnerability,cve_id) or not db.get(Asset,asset_id):raise HTTPException(404,'Запись не найдена')
- if not guidance.strip():raise HTTPException(400,'Укажите способ устранения')
- db.merge(Remediation(cve_id=cve_id,guidance=guidance.strip(),source=source.strip() or None));db.commit();return RedirectResponse(f'/assets/{asset_id}',303)
-@app.post('/assets/{asset_id}/exposure')
-def update_exposure(asset_id:int,exposure:str=Form(...),db:Session=Depends(get_db)):
- asset=db.get(Asset,asset_id)
- if not asset:raise HTTPException(404,'Актив не найден')
- if exposure not in ('internal','external'):raise HTTPException(400,'Неизвестный тип доступности')
- asset.exposure=exposure
- analyze(db,asset_id)
- return RedirectResponse(f'/assets/{asset_id}',303)
-@app.post('/assets/{asset_id}/credentials')
-def update_credentials(asset_id:int,connection_type:str=Form(...),username:str=Form(''),password:str=Form(''),ssh_host_fingerprint:str=Form(''),db:Session=Depends(get_db)):
- if not db.get(Asset,asset_id):raise HTTPException(404,'Актив не найден')
- if connection_type not in ('web','ssh','wmi','rdp'):raise HTTPException(400,'Неизвестный тип подключения')
- previous=db.get(AssetConnection,asset_id);new_username=username.strip() or None
- changed=previous is not None and (previous.connection_type!=connection_type or previous.username!=new_username)
- if changed or connection_type=='web':
-  secret=db.get(AssetSecret,asset_id)
-  if secret:db.delete(secret);db.flush()
- fingerprint=clean_ssh_fingerprint(ssh_host_fingerprint)
- if fingerprint and (not fingerprint.startswith('SHA256:') or len(fingerprint)>64):raise HTTPException(400,'Укажите SSH-отпечаток в формате SHA256:...')
- db.merge(AssetConnection(asset_id=asset_id,connection_type=connection_type,username=new_username,ssh_host_fingerprint=fingerprint))
- if password and connection_type!='web':db.merge(AssetSecret(asset_id=asset_id,ciphertext=encrypt(password)))
- db.commit();return RedirectResponse(f'/assets/{asset_id}',303)
-@app.post('/assets/{asset_id}/analyze')
-def asset_analyze(asset_id:int,password:str=Form(''),db:Session=Depends(get_db)):
- asset=db.get(Asset,asset_id)
- if not asset:raise HTTPException(404,'Актив не найден')
- conn=db.get(AssetConnection,asset_id)
- if not conn:raise HTTPException(400,'Способ подключения не задан')
- result=None;observed=[]
- try:
-  if conn.connection_type=='web':
-   url=asset.ip_address if asset.ip_address.startswith(('http://','https://')) else 'http://'+asset.ip_address;result=check(url)
-   db.add(WebObservation(asset_id=asset.id,url=url,status_code=result['status_code'],content_type=result['content_type'],bytes_observed=result['bytes_observed'],page_title=result.get('title'),security_headers=json.dumps(result['security_headers'])))
-  elif conn.connection_type in ('ssh','wmi'):
-   secret=db.get(AssetSecret,asset_id);credential=password or (decrypt(secret.ciphertext) if secret else '')
-   result=collect_ssh(asset.ip_address,conn.username,credential,asset.os_type,conn.ssh_host_fingerprint) if conn.connection_type=='ssh' else collect_wmi(asset.ip_address,conn.username,credential)
-   if conn.connection_type=='ssh' and not conn.ssh_host_fingerprint and result.get('ssh_host_fingerprint'):
-    conn.ssh_host_fingerprint=result['ssh_host_fingerprint']
-   detected=os_family(present(result))
-   if detected:asset.os_type=detected
-   for package in result.get('packages',[]):
-    name=(package.get('name') or '').strip();version=(package.get('version') or '').strip() or None;vendor=(package.get('vendor') or 'unknown').strip().lower() or 'unknown'
-    if not name:continue
-    name=name.lower();existing=db.query(Software).filter_by(asset_id=asset.id,vendor=vendor,product=name,version=version,source=conn.connection_type).first()
-    if not existing:existing=Software(asset_id=asset.id,vendor=vendor,product=name,version=version,source=conn.connection_type,confidence='observed');db.add(existing);db.flush()
-    else:existing.observed_at=datetime.utcnow()
-    observed.append(existing)
-  elif conn.connection_type=='rdp':result=check_port(asset.ip_address,3389);result['note']=(result.get('note','')+' RDP проверяет только доступность порта').strip()
-  else:raise ValueError('Неизвестный тип подключения')
-  if conn.connection_type in ('ssh','wmi'):result['inventory_snapshot']=result.get('inventory_complete') is True
-  audit=AuditRun(asset_id=asset.id,method=conn.connection_type,status='success',details=json.dumps(result,ensure_ascii=False));db.add(audit);db.flush()
-  for software in {x.id:x for x in observed}.values():db.add(AuditSoftware(audit_id=audit.id,software_id=software.id))
- except Exception as e:
-  db.rollback();result=None
-  db.add(AuditRun(asset_id=asset.id,method=conn.connection_type,status='failed',details=json.dumps({'error':str(e)},ensure_ascii=False)))
- db.commit()
- if conn.connection_type in ('ssh','wmi') and result and 'packages' in result:analyze(db,asset.id)
- return RedirectResponse(f'/assets/{asset.id}',303)
-@app.post('/assets/batch-audit')
-def batch_audit(asset_ids:list[int]=Form(...),db:Session=Depends(get_db)):
- ids=list(dict.fromkeys(asset_ids))
- if not ids or len(ids)>50:raise HTTPException(400,'Выберите от 1 до 50 активов')
- if db.query(Asset).filter(Asset.id.in_(ids)).count()!=len(ids):raise HTTPException(400,'Некоторые активы не найдены')
- success=0;failed=0
- for asset_id in ids:
-  try:
-   if not db.get(AssetConnection,asset_id):raise ValueError('Способ подключения не задан')
-   asset_analyze(asset_id,password='',db=db)
-   last=db.query(AuditRun).filter_by(asset_id=asset_id).order_by(AuditRun.id.desc()).first()
-   if last and last.status=='success':success+=1
-   else:failed+=1
-  except Exception:
-   db.rollback();db.add(AuditRun(asset_id=asset_id,method='unknown',status='failed',details=json.dumps({'error':'Аудит или анализ завершился ошибкой'},ensure_ascii=False)));db.commit();failed+=1
- return RedirectResponse(f'/?done=batch&success={success}&failed={failed}',303)
-@app.get('/assets/{asset_id}/export.json')
-def asset_export(asset_id:int,db:Session=Depends(get_db)):
- a=db.get(Asset,asset_id)
- if not a:raise HTTPException(404,'Актив не найден')
- c=db.get(AssetConnection,asset_id);software=list(a.software);snapshots={}
- for method in ('ssh','wmi'):
-  latest=db.query(AuditRun).filter_by(asset_id=a.id,method=method,status='success').order_by(AuditRun.created_at.desc(),AuditRun.id.desc()).first()
-  if latest:
-   try:valid=json.loads(latest.details).get('inventory_snapshot') is True
-   except (ValueError,TypeError,AttributeError):valid=False
-   if valid:
-    current={x.software_id for x in db.query(AuditSoftware).filter_by(audit_id=latest.id)};snapshots[method]=[i for i,s in enumerate(software) if s.id in current]
- payload={'format':'asset-monitor-v2','assets':[{'name':a.name,'ip_address':a.ip_address,'purpose':a.purpose,'os_type':a.os_type,'criticality':a.criticality,'exposure':a.exposure,'connection_type':c.connection_type if c else 'web','username':c.username if c else None,'software':[{'vendor':s.vendor,'product':s.product,'version':s.version,'source':s.source} for s in software],'inventory_snapshots':snapshots}]}
- return Response(json.dumps(payload,ensure_ascii=False,indent=2),media_type='application/json',headers={'Content-Disposition':f'attachment; filename=asset-{asset_id}.json'})
-@app.get('/report/{report_type}')
-def printable_report(report_type:str,request:Request,asset_id:int|None=None,db:Session=Depends(get_db)):
- if report_type not in ('all','asset','critical'):raise HTTPException(404,'Отчёт не найден')
- assets=db.query(Asset).filter(Asset.id==asset_id).all() if report_type=='asset' else db.query(Asset).all()
- if report_type=='asset' and not assets:raise HTTPException(404,'Актив не найден')
- findings=db.query(Finding).filter(Finding.status!='not_affected').all()
- audits=db.query(AuditRun).order_by(AuditRun.created_at.desc()).all() if report_type=='asset' else []
- audit_data={}
- for audit in audits:
-  try:audit_data[audit.id]=json.loads(audit.details);audit_data[audit.id]['display_system']=present(audit.details)
-  except (TypeError,ValueError):audit_data[audit.id]={}
- return tpl.TemplateResponse(request,'print_report.html',{'page':'reports','kind':report_type,'assets':assets,'findings':findings,'audits':audits,'audit_data':audit_data,'remediations':{x.cve_id:x for x in db.query(Remediation)}})
-@app.post("/assets")
-def add_asset(name:str=Form(...),ip_address:str=Form(...),os_type:str=Form("unknown"),purpose:str=Form("unspecified"),criticality:int=Form(3),exposure:str=Form("internal"),db:Session=Depends(get_db)):
- try:ipaddress.ip_address(ip_address)
- except ValueError:raise HTTPException(400,"IP address is invalid")
- if not name.strip() or not 1<=criticality<=5 or exposure not in ("internal","external"):raise HTTPException(400,"Asset fields are invalid")
- asset=db.query(Asset).filter_by(ip_address=ip_address).one_or_none()
- if asset is None:asset=Asset(name=name.strip(),ip_address=ip_address,os_type=os_type,purpose=purpose,criticality=criticality,exposure=exposure);db.add(asset)
- else:asset.name=name.strip();asset.os_type=os_type;asset.purpose=purpose;asset.criticality=criticality;asset.exposure=exposure
- record(db,"asset_manual_upsert",ip_address=ip_address);db.commit();return RedirectResponse("/",303)
-@app.post("/software")
-def add_software(asset_id:int=Form(...),vendor:str=Form(...),product:str=Form(...),version:str=Form(""),source:str=Form("manual"),db:Session=Depends(get_db)):
- if not db.get(Asset,asset_id) or not vendor.strip() or not product.strip() or not source.strip():raise HTTPException(400,"Software fields are invalid")
- vendor,product,version,source=vendor.strip().lower(),product.strip().lower(),version.strip() or None,source.strip()
- software=db.query(Software).filter_by(asset_id=asset_id,vendor=vendor,product=product,version=version,source=source).one_or_none()
- if software:software.observed_at=datetime.utcnow()
- else:db.add(Software(asset_id=asset_id,vendor=vendor,product=product,version=version,source=source))
- record(db,"software_manual_upsert",asset_id=asset_id,vendor=vendor,product=product);db.commit();return RedirectResponse("/",303)
-@app.post("/catalog")
-def add_cve(cve_id:str=Form(...),vendor:str=Form(...),product:str=Form(...),version_start:str=Form(""),version_end:str=Form(""),cvss:float=Form(...),epss:float=Form(0),impact:str=Form("C"),description:str=Form(...),db:Session=Depends(get_db)):
- db.merge(Vulnerability(cve_id=cve_id.upper(),vendor=vendor.lower(),product=product.lower(),version_start=version_start or None,version_end=version_end or None,cvss=cvss,epss=epss,impact=impact,description=description,snapshot="local-manual"));db.commit();return RedirectResponse("/",303)
-@app.post("/analyze")
-def run(db:Session=Depends(get_db)):analyze(db);return RedirectResponse("/?page=analysis&done=1",303)
-async def upload_json(file:UploadFile):
- if not file.filename.lower().endswith(".json"):raise HTTPException(400,"Only JSON files are accepted")
- raw=await file.read(5_000_001)
- if len(raw)>5_000_000:raise HTTPException(413,"Maximum upload size is 5 MB")
- try:return json.loads(raw.decode("utf-8"))
- except (UnicodeDecodeError,json.JSONDecodeError):raise HTTPException(400,"Invalid UTF-8 JSON")
-@app.post("/imports/inventory")
-async def import_inventory(file:UploadFile=File(...),db:Session=Depends(get_db)):
- try:load_payload(await upload_json(file),db)
- except ValueError as e:raise HTTPException(400,str(e))
- return RedirectResponse("/",303)
-@app.post("/imports/nvd")
-async def import_nvd(file:UploadFile=File(...),db:Session=Depends(get_db)):
- try:import_payload(await upload_json(file),db)
- except (KeyError,TypeError,ValueError) as e:raise HTTPException(400,f"Invalid NVD JSON: {e}")
- return RedirectResponse("/",303)
-@app.post("/web-check")
-def web_check(asset_id:int=Form(...),url:str=Form(...),db:Session=Depends(get_db)):
- try: result=check(url)
- except (PermissionError,ValueError) as e: raise HTTPException(400,str(e))
- db.add(WebObservation(asset_id=asset_id,url=url,status_code=result["status_code"],content_type=result["content_type"],bytes_observed=result["bytes_observed"],page_title=result.get("title"),security_headers=json.dumps(result["security_headers"])));record(db,"web_check",asset_id=asset_id,url=url,status_code=result["status_code"]);db.commit();return RedirectResponse("/",303)
-@app.get("/reports/findings.csv")
-def report(db:Session=Depends(get_db)):
- o=io.StringIO();w=csv.writer(o);w.writerow(["asset","software","cve","status","priority","threat","rationale","missing_data"])
- for f in db.query(Finding).order_by(Finding.priority.desc()):w.writerow([f.asset.name,f"{f.software.vendor}:{f.software.product}:{f.software.version or '?'}",f.cve_id,f.status,f.priority,f.threat,f.rationale,f.missing_data])
- return Response(o.getvalue(),media_type="text/csv",headers={"Content-Disposition":"attachment; filename=findings.csv"})
-@app.get("/reports/web-observations.csv")
-def web_report(db:Session=Depends(get_db)):
- o=io.StringIO();w=csv.writer(o);w.writerow(["asset","url","status_code","content_type","bytes_observed","title","security_headers","observed_at"])
- for x in db.query(WebObservation).order_by(WebObservation.observed_at.desc()):w.writerow([x.asset.name,x.url,x.status_code,x.content_type,x.bytes_observed,x.page_title,x.security_headers,x.observed_at])
- return Response(o.getvalue(),media_type="text/csv",headers={"Content-Disposition":"attachment; filename=web-observations.csv"})
-@app.get("/reports/analysis.json")
-def analysis_report(db:Session=Depends(get_db)):
- records=[]
- for f in db.query(Finding).order_by(Finding.priority.desc(),Finding.id):
-  records.append({"asset":{"id":f.asset.id,"name":f.asset.name,"ip_address":f.asset.ip_address,"purpose":f.asset.purpose,"criticality":f.asset.criticality,"exposure":f.asset.exposure},"software":{"vendor":f.software.vendor,"product":f.software.product,"version":f.software.version,"source":f.software.source,"observed_at":f.software.observed_at.isoformat()},"cve":{"id":f.cve_id,"cvss":f.vulnerability.cvss,"epss":f.vulnerability.epss,"snapshot":f.vulnerability.snapshot},"applicability":f.status,"priority":f.priority,"threat":f.threat,"rationale":f.rationale,"missing_data":f.missing_data,"analyzed_at":f.analyzed_at.isoformat()})
- return Response(json.dumps({"report_format":"asset-monitor-analysis-v1","records":records},ensure_ascii=False,indent=2),media_type="application/json",headers={"Content-Disposition":"attachment; filename=analysis-report.json"})
-@app.get("/reports/audit.csv")
-def audit_report(db:Session=Depends(get_db)):
- o=io.StringIO();w=csv.writer(o);w.writerow(["event_type","details","created_at"])
- for event in db.query(AuditEvent).order_by(AuditEvent.created_at.desc(),AuditEvent.id.desc()):w.writerow([event.event_type,event.details,event.created_at])
- return Response(o.getvalue(),media_type="text/csv",headers={"Content-Disposition":"attachment; filename=audit.csv"})
-@app.get('/reports/vulnerability-catalog.json')
-def catalog_export(db:Session=Depends(get_db)):
- records=[]
- for v in db.query(Vulnerability).order_by(Vulnerability.cve_id):
-  remediation=db.get(Remediation,v.cve_id);rules=[]
-  for r in db.query(CpeRule).filter_by(cve_id=v.cve_id):
-   b=db.get(CpeBounds,r.id);rules.append({'criteria':r.criteria,'operator':r.node_operator,'version_start':r.version_start,'start_exclusive':b.start_exclusive if b else None,'version_end':r.version_end,'end_inclusive':r.end_inclusive,'exact_version':b.exact_version if b else None})
-  configuration=db.get(CveConfiguration,v.cve_id)
-  records.append({'cve':v.cve_id,'vendor':v.vendor,'product':v.product,'version_start':v.version_start,'version_end':v.version_end,'end_inclusive':v.end_inclusive,'cvss':v.cvss,'description':v.description,'snapshot':v.snapshot,'recommendation':remediation.guidance if remediation else None,'source':remediation.source if remediation else None,'cpe_rules':rules,'nvd_configurations':json.loads(configuration.raw_json) if configuration else None})
- return Response(json.dumps({'format':'asset-monitor-catalog-export-v1','vulnerabilities':records},ensure_ascii=False,indent=2),media_type='application/json',headers={'Content-Disposition':'attachment; filename=vulnerability-catalog.json'})
+    db = SessionLocal()
+    try:
+        seed(db)
+    finally:
+        db.close()
 
+
+@app.get("/", response_class=HTMLResponse)
+def home(request: Request, db: Session = Depends(get_db)):
+    findings = db.query(Finding).order_by(Finding.priority.desc()).all()
+    summary = {
+        "assets": db.query(Asset).count(),
+        "software": db.query(Software).count(),
+        "cves": db.query(Vulnerability).count(),
+        "confirmed": sum(x.status == "confirmed" for x in findings),
+        "not_affected": sum(x.status == "not_affected" for x in findings),
+        "insufficient_data": sum(x.status == "insufficient_data" for x in findings),
+    }
+    page = request.query_params.get("page", "assets")
+    if page not in ("assets", "analysis", "imports", "web", "reports"):
+        page = "assets"
+    return tpl.TemplateResponse(
+        request,
+        "dashboard.html",
+        {
+            "assets": db.query(Asset).all(),
+            "findings": findings,
+            "web_observations": db.query(WebObservation)
+            .order_by(WebObservation.observed_at.desc())
+            .all(),
+            "summary": summary,
+            "top_findings": findings[:5],
+            "page": page,
+            "remediations": {x.cve_id: x for x in db.query(Remediation)},
+            "done": request.query_params.get('done'),
+            "batch_success": request.query_params.get('success', '0'),
+            "batch_failed": request.query_params.get('failed', '0'),
+        },
+    )
+
+
+@app.get('/assets/new')
+def asset_new(request: Request):
+    return tpl.TemplateResponse(request, 'asset_form.html', {'page': 'assets'})
+
+
+@app.post('/assets/new')
+def asset_create(
+    name: str = Form(...),
+    address: str = Form(...),
+    purpose: str = Form(''),
+    os_type: str = Form('unknown'),
+    criticality: int = Form(3),
+    exposure: str = Form('internal'),
+    connection_type: str = Form('web'),
+    username: str = Form(''),
+    password: str = Form(''),
+    ssh_host_fingerprint: str = Form(''),
+    db: Session = Depends(get_db),
+):
+    if (
+        not name.strip()
+        or not address.strip()
+        or not 1 <= criticality <= 5
+        or exposure not in ('internal', 'external')
+        or connection_type not in ('ssh', 'wmi', 'rdp', 'web')
+    ):
+        raise HTTPException(400, 'Проверьте поля актива')
+    if db.query(Asset).filter_by(ip_address=address.strip()).first():
+        raise HTTPException(400, 'Такой адрес уже существует')
+    fingerprint = clean_ssh_fingerprint(ssh_host_fingerprint)
+    if fingerprint and (not fingerprint.startswith('SHA256:') or len(fingerprint) > 64):
+        raise HTTPException(400, 'Укажите SSH-отпечаток в формате SHA256:...')
+    a = Asset(
+        name=name.strip(),
+        ip_address=address.strip(),
+        purpose=purpose.strip(),
+        os_type=os_type,
+        criticality=criticality,
+        exposure=exposure,
+    )
+    db.add(a)
+    db.flush()
+    db.add(
+        AssetConnection(
+            asset_id=a.id,
+            connection_type=connection_type,
+            username=username.strip() or None,
+            ssh_host_fingerprint=fingerprint,
+        )
+    )
+    if password and connection_type != 'web':
+        db.add(AssetSecret(asset_id=a.id, ciphertext=encrypt(password)))
+    db.commit()
+    return RedirectResponse(f'/assets/{a.id}', 303)
+
+
+@app.get('/assets/{asset_id}')
+def asset_detail(asset_id: int, request: Request, db: Session = Depends(get_db)):
+    asset = db.get(Asset, asset_id)
+    if not asset:
+        raise HTTPException(404, 'Актив не найден')
+    audits = (
+        db.query(AuditRun)
+        .filter_by(asset_id=asset_id)
+        .order_by(AuditRun.created_at.desc(), AuditRun.id.desc())
+        .all()
+    )
+    systems = {a.id: present(a.details) for a in audits}
+    errors = {}
+    for audit in audits:
+        if audit.status == 'failed':
+            try:
+                errors[audit.id] = json.loads(audit.details).get(
+                    'error', 'Ошибка аудита'
+                )
+            except (TypeError, ValueError, AttributeError):
+                errors[audit.id] = 'Ошибка аудита'
+    latest = next(
+        (
+            (a, systems[a.id])
+            for a in audits
+            if a.status == 'success' and systems[a.id] and any(systems[a.id].values())
+        ),
+        None,
+    )
+    latest_snapshots = {}
+    seen_methods = set()
+    for audit in audits:
+        if (
+            audit.status != 'success'
+            or audit.method not in ('ssh', 'wmi')
+            or audit.method in seen_methods
+        ):
+            continue
+        seen_methods.add(audit.method)
+        try:
+            data = json.loads(audit.details)
+        except (TypeError, ValueError):
+            continue
+        if data.get('inventory_snapshot') is True:
+            latest_snapshots[audit.method] = {
+                x.software_id
+                for x in db.query(AuditSoftware).filter_by(audit_id=audit.id)
+            }
+    stale_software = {
+        s.id
+        for s in asset.software
+        if s.source in latest_snapshots and s.id not in latest_snapshots[s.source]
+    }
+    return tpl.TemplateResponse(
+        request,
+        'asset_detail.html',
+        {
+            'page': 'assets',
+            'asset': asset,
+            'connection': db.get(AssetConnection, asset_id),
+            'findings': db.query(Finding)
+            .filter(Finding.asset_id == asset_id, Finding.status != 'not_affected')
+            .all(),
+            'observations': db.query(WebObservation)
+            .filter_by(asset_id=asset_id)
+            .order_by(WebObservation.observed_at.desc())
+            .all(),
+            'audits': audits,
+            'systems': systems,
+            'errors': errors,
+            'latest_system': latest,
+            'stale_software': stale_software,
+            'remediations': {x.cve_id: x for x in db.query(Remediation)},
+        },
+    )
+
+
+@app.post('/assets/{asset_id}/delete')
+def delete_asset(asset_id: int, db: Session = Depends(get_db)):
+    asset = db.get(Asset, asset_id)
+    if not asset:
+        raise HTTPException(404, 'Актив не найден')
+    audit_ids = [a.id for a in db.query(AuditRun).filter_by(asset_id=asset_id)]
+    if audit_ids:
+        db.query(AuditSoftware).filter(AuditSoftware.audit_id.in_(audit_ids)).delete(
+            synchronize_session=False
+        )
+    for model in (
+        Finding,
+        WebObservation,
+        AuditRun,
+        AssetSecret,
+        AssetConnection,
+        Software,
+    ):
+        db.query(model).filter_by(asset_id=asset_id).delete(synchronize_session=False)
+    for event in db.query(AuditEvent).all():
+        try:
+            details = json.loads(event.details)
+        except (TypeError, ValueError):
+            continue
+        if (
+            details.get('asset_id') == asset_id
+            or details.get('ip_address') == asset.ip_address
+        ):
+            db.delete(event)
+    db.delete(asset)
+    db.commit()
+    return RedirectResponse('/', 303)
+
+
+@app.post('/cve/{cve_id}/remediation')
+def remediation_update(
+    cve_id: str,
+    asset_id: int = Form(...),
+    guidance: str = Form(...),
+    source: str = Form(''),
+    db: Session = Depends(get_db),
+):
+    if not db.get(Vulnerability, cve_id) or not db.get(Asset, asset_id):
+        raise HTTPException(404, 'Запись не найдена')
+    if not guidance.strip():
+        raise HTTPException(400, 'Укажите способ устранения')
+    db.merge(
+        Remediation(
+            cve_id=cve_id, guidance=guidance.strip(), source=source.strip() or None
+        )
+    )
+    db.commit()
+    return RedirectResponse(f'/assets/{asset_id}', 303)
+
+
+@app.post('/assets/{asset_id}/exposure')
+def update_exposure(
+    asset_id: int, exposure: str = Form(...), db: Session = Depends(get_db)
+):
+    asset = db.get(Asset, asset_id)
+    if not asset:
+        raise HTTPException(404, 'Актив не найден')
+    if exposure not in ('internal', 'external'):
+        raise HTTPException(400, 'Неизвестный тип доступности')
+    asset.exposure = exposure
+    analyze(db, asset_id)
+    return RedirectResponse(f'/assets/{asset_id}', 303)
+
+
+@app.post('/assets/{asset_id}/credentials')
+def update_credentials(
+    asset_id: int,
+    connection_type: str = Form(...),
+    username: str = Form(''),
+    password: str = Form(''),
+    ssh_host_fingerprint: str = Form(''),
+    db: Session = Depends(get_db),
+):
+    if not db.get(Asset, asset_id):
+        raise HTTPException(404, 'Актив не найден')
+    if connection_type not in ('web', 'ssh', 'wmi', 'rdp'):
+        raise HTTPException(400, 'Неизвестный тип подключения')
+    previous = db.get(AssetConnection, asset_id)
+    new_username = username.strip() or None
+    changed = previous is not None and (
+        previous.connection_type != connection_type or previous.username != new_username
+    )
+    if changed or connection_type == 'web':
+        secret = db.get(AssetSecret, asset_id)
+        if secret:
+            db.delete(secret)
+            db.flush()
+    fingerprint = clean_ssh_fingerprint(ssh_host_fingerprint)
+    if fingerprint and (not fingerprint.startswith('SHA256:') or len(fingerprint) > 64):
+        raise HTTPException(400, 'Укажите SSH-отпечаток в формате SHA256:...')
+    db.merge(
+        AssetConnection(
+            asset_id=asset_id,
+            connection_type=connection_type,
+            username=new_username,
+            ssh_host_fingerprint=fingerprint,
+        )
+    )
+    if password and connection_type != 'web':
+        db.merge(AssetSecret(asset_id=asset_id, ciphertext=encrypt(password)))
+    db.commit()
+    return RedirectResponse(f'/assets/{asset_id}', 303)
+
+
+@app.post('/assets/{asset_id}/analyze')
+def asset_analyze(
+    asset_id: int, password: str = Form(''), db: Session = Depends(get_db)
+):
+    asset = db.get(Asset, asset_id)
+    if not asset:
+        raise HTTPException(404, 'Актив не найден')
+    conn = db.get(AssetConnection, asset_id)
+    if not conn:
+        raise HTTPException(400, 'Способ подключения не задан')
+    result = None
+    observed = []
+    try:
+        if conn.connection_type == 'web':
+            url = (
+                asset.ip_address
+                if asset.ip_address.startswith(('http://', 'https://'))
+                else 'http://' + asset.ip_address
+            )
+            result = check(url)
+            db.add(
+                WebObservation(
+                    asset_id=asset.id,
+                    url=url,
+                    status_code=result['status_code'],
+                    content_type=result['content_type'],
+                    bytes_observed=result['bytes_observed'],
+                    page_title=result.get('title'),
+                    security_headers=json.dumps(result['security_headers']),
+                )
+            )
+        elif conn.connection_type in ('ssh', 'wmi'):
+            secret = db.get(AssetSecret, asset_id)
+            credential = password or (decrypt(secret.ciphertext) if secret else '')
+            result = (
+                collect_ssh(
+                    asset.ip_address,
+                    conn.username,
+                    credential,
+                    asset.os_type,
+                    conn.ssh_host_fingerprint,
+                )
+                if conn.connection_type == 'ssh'
+                else collect_wmi(asset.ip_address, conn.username, credential)
+            )
+            if (
+                conn.connection_type == 'ssh'
+                and not conn.ssh_host_fingerprint
+                and result.get('ssh_host_fingerprint')
+            ):
+                conn.ssh_host_fingerprint = result['ssh_host_fingerprint']
+            detected = os_family(present(result))
+            if detected:
+                asset.os_type = detected
+            for package in result.get('packages', []):
+                name = (package.get('name') or '').strip()
+                version = (package.get('version') or '').strip() or None
+                vendor = (
+                    package.get('vendor') or 'unknown'
+                ).strip().lower() or 'unknown'
+                if not name:
+                    continue
+                name = name.lower()
+                existing = (
+                    db.query(Software)
+                    .filter_by(
+                        asset_id=asset.id,
+                        vendor=vendor,
+                        product=name,
+                        version=version,
+                        source=conn.connection_type,
+                    )
+                    .first()
+                )
+                if not existing:
+                    existing = Software(
+                        asset_id=asset.id,
+                        vendor=vendor,
+                        product=name,
+                        version=version,
+                        source=conn.connection_type,
+                        confidence='observed',
+                    )
+                    db.add(existing)
+                    db.flush()
+                else:
+                    existing.observed_at = datetime.utcnow()
+                observed.append(existing)
+        elif conn.connection_type == 'rdp':
+            result = check_port(asset.ip_address, 3389)
+            result['note'] = (
+                result.get('note', '') + ' RDP проверяет только доступность порта'
+            ).strip()
+        else:
+            raise ValueError('Неизвестный тип подключения')
+        if conn.connection_type in ('ssh', 'wmi'):
+            result['inventory_snapshot'] = result.get('inventory_complete') is True
+        audit = AuditRun(
+            asset_id=asset.id,
+            method=conn.connection_type,
+            status='success',
+            details=json.dumps(result, ensure_ascii=False),
+        )
+        db.add(audit)
+        db.flush()
+        for software in {x.id: x for x in observed}.values():
+            db.add(AuditSoftware(audit_id=audit.id, software_id=software.id))
+    except Exception as e:
+        db.rollback()
+        result = None
+        db.add(
+            AuditRun(
+                asset_id=asset.id,
+                method=conn.connection_type,
+                status='failed',
+                details=json.dumps({'error': str(e)}, ensure_ascii=False),
+            )
+        )
+    db.commit()
+    if conn.connection_type in ('ssh', 'wmi') and result and 'packages' in result:
+        analyze(db, asset.id)
+    return RedirectResponse(f'/assets/{asset.id}', 303)
+
+
+@app.post('/assets/batch-audit')
+def batch_audit(asset_ids: list[int] = Form(...), db: Session = Depends(get_db)):
+    ids = list(dict.fromkeys(asset_ids))
+    if not ids or len(ids) > 50:
+        raise HTTPException(400, 'Выберите от 1 до 50 активов')
+    if db.query(Asset).filter(Asset.id.in_(ids)).count() != len(ids):
+        raise HTTPException(400, 'Некоторые активы не найдены')
+    success = 0
+    failed = 0
+    for asset_id in ids:
+        try:
+            if not db.get(AssetConnection, asset_id):
+                raise ValueError('Способ подключения не задан')
+            asset_analyze(asset_id, password='', db=db)
+            last = (
+                db.query(AuditRun)
+                .filter_by(asset_id=asset_id)
+                .order_by(AuditRun.id.desc())
+                .first()
+            )
+            if last and last.status == 'success':
+                success += 1
+            else:
+                failed += 1
+        except Exception:
+            db.rollback()
+            db.add(
+                AuditRun(
+                    asset_id=asset_id,
+                    method='unknown',
+                    status='failed',
+                    details=json.dumps(
+                        {'error': 'Аудит или анализ завершился ошибкой'},
+                        ensure_ascii=False,
+                    ),
+                )
+            )
+            db.commit()
+            failed += 1
+    return RedirectResponse(f'/?done=batch&success={success}&failed={failed}', 303)
+
+
+@app.get('/assets/{asset_id}/export.json')
+def asset_export(asset_id: int, db: Session = Depends(get_db)):
+    a = db.get(Asset, asset_id)
+    if not a:
+        raise HTTPException(404, 'Актив не найден')
+    c = db.get(AssetConnection, asset_id)
+    software = list(a.software)
+    snapshots = {}
+    for method in ('ssh', 'wmi'):
+        latest = (
+            db.query(AuditRun)
+            .filter_by(asset_id=a.id, method=method, status='success')
+            .order_by(AuditRun.created_at.desc(), AuditRun.id.desc())
+            .first()
+        )
+        if latest:
+            try:
+                valid = json.loads(latest.details).get('inventory_snapshot') is True
+            except (ValueError, TypeError, AttributeError):
+                valid = False
+            if valid:
+                current = {
+                    x.software_id
+                    for x in db.query(AuditSoftware).filter_by(audit_id=latest.id)
+                }
+                snapshots[method] = [
+                    i for i, s in enumerate(software) if s.id in current
+                ]
+    payload = {
+        'format': 'asset-monitor-v2',
+        'assets': [
+            {
+                'name': a.name,
+                'ip_address': a.ip_address,
+                'purpose': a.purpose,
+                'os_type': a.os_type,
+                'criticality': a.criticality,
+                'exposure': a.exposure,
+                'connection_type': c.connection_type if c else 'web',
+                'username': c.username if c else None,
+                'software': [
+                    {
+                        'vendor': s.vendor,
+                        'product': s.product,
+                        'version': s.version,
+                        'source': s.source,
+                    }
+                    for s in software
+                ],
+                'inventory_snapshots': snapshots,
+            }
+        ],
+    }
+    return Response(
+        json.dumps(payload, ensure_ascii=False, indent=2),
+        media_type='application/json',
+        headers={'Content-Disposition': f'attachment; filename=asset-{asset_id}.json'},
+    )
+
+
+@app.get('/report/{report_type}')
+def printable_report(
+    report_type: str,
+    request: Request,
+    asset_id: int | None = None,
+    db: Session = Depends(get_db),
+):
+    if report_type not in ('all', 'asset', 'critical'):
+        raise HTTPException(404, 'Отчёт не найден')
+    assets = (
+        db.query(Asset).filter(Asset.id == asset_id).all()
+        if report_type == 'asset'
+        else db.query(Asset).all()
+    )
+    if report_type == 'asset' and not assets:
+        raise HTTPException(404, 'Актив не найден')
+    findings = db.query(Finding).filter(Finding.status != 'not_affected').all()
+    audits = (
+        db.query(AuditRun).order_by(AuditRun.created_at.desc()).all()
+        if report_type == 'asset'
+        else []
+    )
+    audit_data = {}
+    for audit in audits:
+        try:
+            audit_data[audit.id] = json.loads(audit.details)
+            audit_data[audit.id]['display_system'] = present(audit.details)
+        except (TypeError, ValueError):
+            audit_data[audit.id] = {}
+    return tpl.TemplateResponse(
+        request,
+        'print_report.html',
+        {
+            'page': 'reports',
+            'kind': report_type,
+            'assets': assets,
+            'findings': findings,
+            'audits': audits,
+            'audit_data': audit_data,
+            'remediations': {x.cve_id: x for x in db.query(Remediation)},
+        },
+    )
+
+
+@app.post("/assets")
+def add_asset(
+    name: str = Form(...),
+    ip_address: str = Form(...),
+    os_type: str = Form("unknown"),
+    purpose: str = Form("unspecified"),
+    criticality: int = Form(3),
+    exposure: str = Form("internal"),
+    db: Session = Depends(get_db),
+):
+    try:
+        ipaddress.ip_address(ip_address)
+    except ValueError:
+        raise HTTPException(400, "IP address is invalid")
+    if (
+        not name.strip()
+        or not 1 <= criticality <= 5
+        or exposure not in ("internal", "external")
+    ):
+        raise HTTPException(400, "Asset fields are invalid")
+    asset = db.query(Asset).filter_by(ip_address=ip_address).one_or_none()
+    if asset is None:
+        asset = Asset(
+            name=name.strip(),
+            ip_address=ip_address,
+            os_type=os_type,
+            purpose=purpose,
+            criticality=criticality,
+            exposure=exposure,
+        )
+        db.add(asset)
+    else:
+        asset.name = name.strip()
+        asset.os_type = os_type
+        asset.purpose = purpose
+        asset.criticality = criticality
+        asset.exposure = exposure
+    record(db, "asset_manual_upsert", ip_address=ip_address)
+    db.commit()
+    return RedirectResponse("/", 303)
+
+
+@app.post("/software")
+def add_software(
+    asset_id: int = Form(...),
+    vendor: str = Form(...),
+    product: str = Form(...),
+    version: str = Form(""),
+    source: str = Form("manual"),
+    db: Session = Depends(get_db),
+):
+    if (
+        not db.get(Asset, asset_id)
+        or not vendor.strip()
+        or not product.strip()
+        or not source.strip()
+    ):
+        raise HTTPException(400, "Software fields are invalid")
+    vendor, product, version, source = (
+        vendor.strip().lower(),
+        product.strip().lower(),
+        version.strip() or None,
+        source.strip(),
+    )
+    software = (
+        db.query(Software)
+        .filter_by(
+            asset_id=asset_id,
+            vendor=vendor,
+            product=product,
+            version=version,
+            source=source,
+        )
+        .one_or_none()
+    )
+    if software:
+        software.observed_at = datetime.utcnow()
+    else:
+        db.add(
+            Software(
+                asset_id=asset_id,
+                vendor=vendor,
+                product=product,
+                version=version,
+                source=source,
+            )
+        )
+    record(
+        db, "software_manual_upsert", asset_id=asset_id, vendor=vendor, product=product
+    )
+    db.commit()
+    return RedirectResponse("/", 303)
+
+
+@app.post("/catalog")
+def add_cve(
+    cve_id: str = Form(...),
+    vendor: str = Form(...),
+    product: str = Form(...),
+    version_start: str = Form(""),
+    version_end: str = Form(""),
+    cvss: float = Form(...),
+    epss: float = Form(0),
+    impact: str = Form("C"),
+    description: str = Form(...),
+    db: Session = Depends(get_db),
+):
+    db.merge(
+        Vulnerability(
+            cve_id=cve_id.upper(),
+            vendor=vendor.lower(),
+            product=product.lower(),
+            version_start=version_start or None,
+            version_end=version_end or None,
+            cvss=cvss,
+            epss=epss,
+            impact=impact,
+            description=description,
+            snapshot="local-manual",
+        )
+    )
+    db.commit()
+    return RedirectResponse("/", 303)
+
+
+@app.post("/analyze")
+def run(db: Session = Depends(get_db)):
+    analyze(db)
+    return RedirectResponse("/?page=analysis&done=1", 303)
+
+
+async def upload_json(file: UploadFile):
+    if not file.filename.lower().endswith(".json"):
+        raise HTTPException(400, "Only JSON files are accepted")
+    raw = await file.read(5_000_001)
+    if len(raw) > 5_000_000:
+        raise HTTPException(413, "Maximum upload size is 5 MB")
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise HTTPException(400, "Invalid UTF-8 JSON")
+
+
+@app.post("/imports/inventory")
+async def import_inventory(file: UploadFile = File(...), db: Session = Depends(get_db)):
+    try:
+        load_payload(await upload_json(file), db)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return RedirectResponse("/", 303)
+
+
+@app.post("/imports/nvd")
+async def import_nvd(file: UploadFile = File(...), db: Session = Depends(get_db)):
+    try:
+        import_payload(await upload_json(file), db)
+    except (KeyError, TypeError, ValueError) as e:
+        raise HTTPException(400, f"Invalid NVD JSON: {e}")
+    return RedirectResponse("/", 303)
+
+
+@app.post("/web-check")
+def web_check(
+    asset_id: int = Form(...), url: str = Form(...), db: Session = Depends(get_db)
+):
+    try:
+        result = check(url)
+    except (PermissionError, ValueError) as e:
+        raise HTTPException(400, str(e))
+    db.add(
+        WebObservation(
+            asset_id=asset_id,
+            url=url,
+            status_code=result["status_code"],
+            content_type=result["content_type"],
+            bytes_observed=result["bytes_observed"],
+            page_title=result.get("title"),
+            security_headers=json.dumps(result["security_headers"]),
+        )
+    )
+    record(
+        db, "web_check", asset_id=asset_id, url=url, status_code=result["status_code"]
+    )
+    db.commit()
+    return RedirectResponse("/", 303)
+
+
+@app.get("/reports/findings.csv")
+def report(db: Session = Depends(get_db)):
+    o = io.StringIO()
+    w = csv.writer(o)
+    w.writerow(
+        [
+            "asset",
+            "software",
+            "cve",
+            "status",
+            "priority",
+            "threat",
+            "rationale",
+            "missing_data",
+        ]
+    )
+    for f in db.query(Finding).order_by(Finding.priority.desc()):
+        w.writerow(
+            [
+                f.asset.name,
+                f"{f.software.vendor}:{f.software.product}:{f.software.version or '?'}",
+                f.cve_id,
+                f.status,
+                f.priority,
+                f.threat,
+                f.rationale,
+                f.missing_data,
+            ]
+        )
+    return Response(
+        o.getvalue(),
+        media_type="text/csv",
+        headers={"Content-Disposition": "attachment; filename=findings.csv"},
+    )
+
+
+@app.get("/reports/web-observations.csv")
+def web_report(db: Session = Depends(get_db)):
+    o = io.StringIO()
+    w = csv.writer(o)
+    w.writerow(
+        [
+            "asset",
+            "url",
+            "status_code",
+            "content_type",
+            "bytes_observed",
+            "title",
+            "security_headers",
+            "observed_at",
+        ]
+    )
+    for x in db.query(WebObservation).order_by(WebObservation.observed_at.desc()):
+        w.writerow(
+            [
+                x.asset.name,
+                x.url,
+                x.status_code,
+                x.content_type,
+                x.bytes_observed,
+                x.page_title,
+                x.security_headers,
+                x.observed_at,
+            ]
+        )
+    return Response(
+        o.getvalue(),
+        media_type="text/csv",
+        headers={"Content-Disposition": "attachment; filename=web-observations.csv"},
+    )
+
+
+@app.get("/reports/analysis.json")
+def analysis_report(db: Session = Depends(get_db)):
+    records = []
+    for f in db.query(Finding).order_by(Finding.priority.desc(), Finding.id):
+        records.append(
+            {
+                "asset": {
+                    "id": f.asset.id,
+                    "name": f.asset.name,
+                    "ip_address": f.asset.ip_address,
+                    "purpose": f.asset.purpose,
+                    "criticality": f.asset.criticality,
+                    "exposure": f.asset.exposure,
+                },
+                "software": {
+                    "vendor": f.software.vendor,
+                    "product": f.software.product,
+                    "version": f.software.version,
+                    "source": f.software.source,
+                    "observed_at": f.software.observed_at.isoformat(),
+                },
+                "cve": {
+                    "id": f.cve_id,
+                    "cvss": f.vulnerability.cvss,
+                    "epss": f.vulnerability.epss,
+                    "snapshot": f.vulnerability.snapshot,
+                },
+                "applicability": f.status,
+                "priority": f.priority,
+                "threat": f.threat,
+                "rationale": f.rationale,
+                "missing_data": f.missing_data,
+                "analyzed_at": f.analyzed_at.isoformat(),
+            }
+        )
+    return Response(
+        json.dumps(
+            {"report_format": "asset-monitor-analysis-v1", "records": records},
+            ensure_ascii=False,
+            indent=2,
+        ),
+        media_type="application/json",
+        headers={"Content-Disposition": "attachment; filename=analysis-report.json"},
+    )
+
+
+@app.get("/reports/audit.csv")
+def audit_report(db: Session = Depends(get_db)):
+    o = io.StringIO()
+    w = csv.writer(o)
+    w.writerow(["event_type", "details", "created_at"])
+    for event in db.query(AuditEvent).order_by(
+        AuditEvent.created_at.desc(), AuditEvent.id.desc()
+    ):
+        w.writerow([event.event_type, event.details, event.created_at])
+    return Response(
+        o.getvalue(),
+        media_type="text/csv",
+        headers={"Content-Disposition": "attachment; filename=audit.csv"},
+    )
+
+
+@app.get('/reports/vulnerability-catalog.json')
+def catalog_export(db: Session = Depends(get_db)):
+    records = []
+    for v in db.query(Vulnerability).order_by(Vulnerability.cve_id):
+        remediation = db.get(Remediation, v.cve_id)
+        rules = []
+        for r in db.query(CpeRule).filter_by(cve_id=v.cve_id):
+            b = db.get(CpeBounds, r.id)
+            rules.append(
+                {
+                    'criteria': r.criteria,
+                    'operator': r.node_operator,
+                    'version_start': r.version_start,
+                    'start_exclusive': b.start_exclusive if b else None,
+                    'version_end': r.version_end,
+                    'end_inclusive': r.end_inclusive,
+                    'exact_version': b.exact_version if b else None,
+                }
+            )
+        configuration = db.get(CveConfiguration, v.cve_id)
+        records.append(
+            {
+                'cve': v.cve_id,
+                'vendor': v.vendor,
+                'product': v.product,
+                'version_start': v.version_start,
+                'version_end': v.version_end,
+                'end_inclusive': v.end_inclusive,
+                'cvss': v.cvss,
+                'description': v.description,
+                'snapshot': v.snapshot,
+                'recommendation': remediation.guidance if remediation else None,
+                'source': remediation.source if remediation else None,
+                'cpe_rules': rules,
+                'nvd_configurations': (
+                    json.loads(configuration.raw_json) if configuration else None
+                ),
+            }
+        )
+    return Response(
+        json.dumps(
+            {'format': 'asset-monitor-catalog-export-v1', 'vulnerabilities': records},
+            ensure_ascii=False,
+            indent=2,
+        ),
+        media_type='application/json',
+        headers={
+            'Content-Disposition': 'attachment; filename=vulnerability-catalog.json'
+        },
+    )
