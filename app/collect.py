@@ -11,7 +11,9 @@ $ErrorActionPreference='Stop'
 $inputData=[Console]::In.ReadToEnd() | ConvertFrom-Json
 $option=New-CimSessionOption -Protocol Dcom
 if ($inputData.username) {
- $secure=ConvertTo-SecureString $inputData.password -AsPlainText -Force
+ $secure=[System.Security.SecureString]::new()
+ foreach($character in $inputData.password.ToCharArray()) { $secure.AppendChar($character) }
+ $secure.MakeReadOnly()
  $credential=[pscredential]::new($inputData.username,$secure)
  $session=New-CimSession -ComputerName $inputData.host -SessionOption $option -Credential $credential -OperationTimeoutSec 15
 } else { $session=New-CimSession -ComputerName $inputData.host -SessionOption $option -OperationTimeoutSec 15 }
@@ -48,7 +50,7 @@ def collect_wmi(host,username,password):
  encoded=base64.b64encode(WMI_SCRIPT.encode('utf-16le')).decode('ascii')
  payload=json.dumps({'host':host,'username':username or '', 'password':password or ''},ensure_ascii=True)
  try:
-  completed=subprocess.run(['powershell.exe','-NoProfile','-NonInteractive','-EncodedCommand',encoded],input=payload,text=True,encoding='utf-8',capture_output=True,timeout=120,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+  completed=subprocess.run(['powershell.exe','-NoProfile','-NonInteractive','-EncodedCommand',encoded],input=payload,text=True,encoding='utf-8',errors='replace',capture_output=True,timeout=120,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
  except (OSError,subprocess.TimeoutExpired) as exc:raise ValueError('Не удалось выполнить WMI-аудит: соединение недоступно или истекло время ожидания') from exc
  if completed.returncode:raise ValueError('WMI-аудит не выполнен: проверьте доступ DCOM, права учётной записи и доступ к реестру')
  if len(completed.stdout)>4_000_000:raise ValueError('Результат WMI-аудита превышает 4 МБ')

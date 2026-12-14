@@ -49,6 +49,7 @@ class AnalysisTests(unittest.TestCase):
   with patch('app.collect.subprocess.run',return_value=result) as run:
    data=collect_wmi('192.0.2.20','demo','secret')
   self.assertEqual(data['packages'][0]['vendor'],'Acme');self.assertNotIn('secret',str(run.call_args.args[0]))
+  self.assertIn('[System.Security.SecureString]::new()',__import__('app.collect',fromlist=['WMI_SCRIPT']).WMI_SCRIPT)
  def test_unknown_vendor_is_candidate_not_confirmation(self):
   self.db.add(Software(asset_id=1,vendor='unknown',product='portal',version='1.2.0',source='ssh'));import_file('data/nvd_sample.json',self.db);analyze(self.db)
   f=self.db.query(Finding).join(Software).filter(Software.vendor=='unknown',Finding.cve_id=='CVE-2026-0100').one();self.assertEqual(f.status,'insufficient_data')
