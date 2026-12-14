@@ -26,10 +26,13 @@ try {
   if ($keys.ReturnValue -ne 0 -and $keys.ReturnValue -ne 2) { throw 'Не удалось прочитать реестр установленных программ' }
   foreach($key in $keys.sNames) {
    $path=$root+'\'+$key
+   $listed=Invoke-CimMethod -CimSession $session -Namespace root/default -ClassName StdRegProv -MethodName EnumValues -Arguments @{hDefKey=[uint32]2147483650;sSubKeyName=$path}
+   if ($listed.ReturnValue -ne 0) { throw 'Не удалось перечислить значения реестра установленных программ' }
    $values=@{}
    foreach($field in @('DisplayName','DisplayVersion','Publisher')) {
+    if ($field -notin $listed.sNames) { continue }
     $value=Invoke-CimMethod -CimSession $session -Namespace root/default -ClassName StdRegProv -MethodName GetStringValue -Arguments @{hDefKey=[uint32]2147483650;sSubKeyName=$path;sValueName=$field}
-    if ($value.ReturnValue -ne 0 -and $value.ReturnValue -ne 2) { throw 'Не удалось прочитать запись реестра установленных программ' }
+    if ($value.ReturnValue -ne 0) { throw 'Не удалось прочитать запись реестра установленных программ' }
     $values[$field]=$value.sValue
    }
    $name=$values['DisplayName']; $version=$values['DisplayVersion']; $publisher=$values['Publisher']
