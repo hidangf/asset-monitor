@@ -65,6 +65,25 @@ if 'decision_url' not in {
 }:
     with engine.begin() as connection:
         connection.execute(text('ALTER TABLE findings ADD COLUMN decision_url TEXT'))
+if 'platform' not in {
+    column['name'] for column in inspect(engine).get_columns('assets')
+}:
+    with engine.begin() as connection:
+        connection.execute(
+            text("ALTER TABLE assets ADD COLUMN platform VARCHAR(80) NOT NULL DEFAULT 'unknown'")
+        )
+if 'platform' not in {
+    column['name'] for column in inspect(engine).get_columns('supplier_assessments')
+}:
+    with engine.begin() as connection:
+        connection.execute(text('ALTER TABLE supplier_assessments ADD COLUMN platform VARCHAR(80)'))
+with engine.begin() as connection:
+    connection.execute(
+        text(
+            'CREATE UNIQUE INDEX IF NOT EXISTS uq_supplier_assessment_context '
+            'ON supplier_assessments (cve_id, product, version, platform)'
+        )
+    )
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
 tpl = Jinja2Templates(directory="app/templates")
 
@@ -458,6 +477,9 @@ def asset_analyze(
             detected = os_family(present(result))
             if detected:
                 asset.os_type = detected
+            platform = (result.get('system') or {}).get('PLATFORM')
+            if isinstance(platform, str) and platform.strip():
+                asset.platform = platform.strip().lower()
             for package in result.get('packages', []):
                 name = (package.get('name') or '').strip()
                 version = (package.get('version') or '').strip() or None
@@ -911,6 +933,8 @@ def report(db: Session = Depends(get_db)):
             "epss_comparable",
             "rationale",
             "missing_data",
+            "decision_source",
+            "decision_url",
             "conditions",
             "source",
             "remediation",
@@ -938,6 +962,8 @@ def report(db: Session = Depends(get_db)):
                 d['epss_comparable'],
                 f.rationale,
                 f.missing_data,
+                f.decision_source,
+                f.decision_url,
                 f.vulnerability.conditions,
                 (
                     db.get(Remediation, f.cve_id).source
@@ -1010,6 +1036,7 @@ def analysis_report(db: Session = Depends(get_db)):
                     "purpose": f.asset.purpose,
                     "criticality": f.asset.criticality,
                     "exposure": f.asset.exposure,
+                    "platform": f.asset.platform,
                 },
                 "software": {
                     "vendor": f.software.vendor,
@@ -1046,6 +1073,8 @@ def analysis_report(db: Session = Depends(get_db)):
                 "threat": f.threat,
                 "rationale": f.rationale,
                 "missing_data": f.missing_data,
+                "decision_source": f.decision_source,
+                "decision_url": f.decision_url,
                 "analyzed_at": f.analyzed_at.isoformat(),
             }
         )

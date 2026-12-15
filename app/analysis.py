@@ -77,9 +77,15 @@ def key(v):
 
 
 def upstream_package_version(value):
-    """Extract an upstream numeric version from a package-manager version."""
-    match = re.fullmatch(r"(\d+(?:\.\d+){0,5})(?:[-+~:].*)?", value or '')
-    return match.group(1) if match else value
+    """Extract only an unambiguous Debian upstream version.
+
+    Epochs and pre-release markers use package-manager ordering rules and must
+    not be treated as an ordinary upstream release by this lightweight matcher.
+    """
+    match = re.fullmatch(
+        r"(\d+(?:\.\d+){0,5})(?:-\d+(?:\+deb\d+u\d+)?)?", value or ''
+    )
+    return match.group(1) if match else None
 
 
 def compare(a, b):
@@ -188,6 +194,7 @@ def analyze(db, asset_id=None):
             a for a in assessments
             if product_key(a.product) == product_key(s.product)
             and a.version == (s.version or '')
+            and a.platform == s.asset.platform
         ]
         imported_ids.update(r.cve_id for r in rules)
         rules.extend(
@@ -204,8 +211,7 @@ def analyze(db, asset_id=None):
                 vendor=rule.vendor,
                 product=rule.product,
                 version=(
-                    upstream_package_version(s.version)
-                    if identity_source else s.version
+                    upstream_package_version(s.version) if identity_source else s.version
                 ),
             )
             status, why, missing = check(canonical, rule)
@@ -213,7 +219,9 @@ def analyze(db, asset_id=None):
             # version bound, but cannot by itself prove that an in-range
             # package is exposed or not backported.
             identity_unknown = s.vendor.lower() in ('unknown', '') and (
-                not identity_source or status != 'not_affected'
+                not identity_source
+                or canonical.version is None
+                or status != 'not_affected'
             )
             decision_source = identity_source
             decision_url = None
@@ -230,7 +238,8 @@ def analyze(db, asset_id=None):
                 if not s.version or not key(s.version):
                     missing += ', поддерживаемый формат версии'
             if (
-                isinstance(rule, Vulnerability)
+                not exact_assessment
+                and isinstance(rule, Vulnerability)
                 and not rule.version_start
                 and not rule.version_end
                 and status == 'confirmed'
@@ -240,7 +249,7 @@ def analyze(db, asset_id=None):
                     'В записи каталога не заданы границы версий',
                     'границы версий в источнике',
                 )
-            if isinstance(rule, CpeRule):
+            if isinstance(rule, CpeRule) and not exact_assessment:
                 bounds = db.get(CpeBounds, rule.id)
                 if not bounds and status == 'confirmed':
                     status, why, missing = (
@@ -281,7 +290,7 @@ def analyze(db, asset_id=None):
                 "CA": "конфиденциальности и доступности",
                 "CIA": "конфиденциальности, целостности и доступности",
             }.get(v.impact, "безопасности")
-            if status == 'confirmed':
+            if status == 'confirmed' and not exact_assessment:
                 why = (
                     f'Совпали производитель {s.vendor}, продукт {s.product} '
                     f'и версия {s.version} с проверенным правилом каталога'
@@ -309,7 +318,7 @@ def analyze(db, asset_id=None):
                 )
             if isinstance(rule, CpeRule) and bounds and bounds.exact_version:
                 range_details.append(f"точная версия {bounds.exact_version}")
-            if range_details:
+            if range_details and not exact_assessment:
                 why += '; границы правила: ' + ', '.join(range_details)
             db.add(
                 Finding(
@@ -319,8 +328,11 @@ def analyze(db, asset_id=None):
                     status=status,
                     priority=0,
                     threat=f"Потенциальная угроза нарушения {imp} при эксплуатации {v.cve_id}.",
-                    rationale=why
-                    + f"; правило: {getattr(rule, 'criteria', 'запись каталога')}",
+                    rationale=(
+                        why
+                        if exact_assessment
+                        else why + f"; правило: {getattr(rule, 'criteria', 'запись каталога')}"
+                    ),
                     missing_data=missing,
                     decision_source=decision_source,
                     decision_url=decision_url,

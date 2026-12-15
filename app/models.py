@@ -23,6 +23,7 @@ class Asset(Base):
     purpose = Column(String(120), nullable=False, default="unspecified")
     criticality = Column(Integer, nullable=False, default=3)
     exposure = Column(String(16), nullable=False, default="unknown")
+    platform = Column(String(80), nullable=False, default="unknown")
     description = Column(Text)
     created_at = Column(DateTime, default=datetime.utcnow)
     software = relationship(
@@ -125,6 +126,7 @@ class SupplierAssessment(Base):
     cve_id = Column(String(20), ForeignKey("vulnerabilities.cve_id"), nullable=False)
     product = Column(String(150), nullable=False)
     version = Column(String(80), nullable=False)
+    platform = Column(String(80), nullable=False)
     status = Column(String(24), nullable=False)
     source = Column(Text, nullable=False)
     source_url = Column(Text, nullable=True)

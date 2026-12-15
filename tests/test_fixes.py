@@ -96,6 +96,6 @@ class FixTests(unittest.TestCase):
             page = home(request, db).body.decode()
             self.assertIn('Очередь проверки', page)
             self.assertIn('CVSS', page)
-            self.assertIn('Статус', page)
+            self.assertIn('Доп. информация', page)
         finally:
             db.close()
