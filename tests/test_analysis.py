@@ -794,6 +794,30 @@ class AnalysisTests(unittest.TestCase):
             'confirmed',
         )
 
+    def test_nvd_rejects_non_object_metrics(self):
+        payload = {
+            'vulnerabilities': [
+                {
+                    'cve': {
+                        'id': 'CVE-2026-9998',
+                        'configurations': [
+                            {
+                                'cpeMatch': [
+                                    {
+                                        'vulnerable': True,
+                                        'criteria': 'cpe:2.3:a:acme:portal:*:*:*:*:*:*:*:*',
+                                    }
+                                ]
+                            }
+                        ],
+                        'metrics': [],
+                    }
+                }
+            ]
+        }
+        with self.assertRaisesRegex(ValueError, 'metrics'):
+            import_payload(payload, self.db)
+
 
 if __name__ == "__main__":
     unittest.main()

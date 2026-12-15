@@ -58,6 +58,29 @@ def import_payload(data, db, commit=True):
         if not valid:
             continue
         metrics = cve.get("metrics", {})
+        if not isinstance(metrics, dict):
+            raise ValueError('NVD metrics must be an object')
+        for metric_name in ("cvssMetricV40", "cvssMetricV31", "cvssMetricV30", "cvssMetricV2"):
+            entries = metrics.get(metric_name)
+            if entries is None:
+                continue
+            if (
+                not isinstance(entries, list)
+                or not entries
+                or not isinstance(entries[0], dict)
+                or not isinstance(entries[0].get("cvssData"), dict)
+                or isinstance(entries[0]["cvssData"].get("baseScore"), bool)
+                or not isinstance(entries[0]["cvssData"].get("baseScore"), (int, float))
+            ):
+                raise ValueError('NVD metric must contain a numeric base score')
+        descriptions = cve.get('descriptions') or [{"value": "No description"}]
+        if (
+            not isinstance(descriptions, list)
+            or not descriptions
+            or not isinstance(descriptions[0], dict)
+            or not isinstance(descriptions[0].get('value'), str)
+        ):
+            raise ValueError('NVD descriptions must contain a text value')
         score = next(
             (
                 float(metrics[x][0]["cvssData"]["baseScore"])
@@ -83,9 +106,7 @@ def import_payload(data, db, commit=True):
                 kev=False,
                 impact="CIA",
                 conditions="Правила CPE сохранены отдельно; проверьте дополнительные условия конфигурации и исправления поставщика.",
-                description=(cve.get("descriptions") or [{"value": "No description"}])[
-                    0
-                ]["value"],
+                description=descriptions[0]['value'],
                 snapshot=data.get("timestamp", "fixed-nvd-snapshot"),
             )
         )
