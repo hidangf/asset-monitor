@@ -109,10 +109,26 @@ class Finding(Base):
     threat = Column(Text, nullable=False)
     rationale = Column(Text, nullable=False)
     missing_data = Column(Text, nullable=False, default="")
+    decision_source = Column(Text, nullable=True)
+    decision_url = Column(Text, nullable=True)
     analyzed_at = Column(DateTime, default=datetime.utcnow)
     asset = relationship("Asset")
     software = relationship("Software")
     vulnerability = relationship("Vulnerability")
+
+
+class SupplierAssessment(Base):
+    """Exact package decision published or reviewed by a supplier."""
+
+    __tablename__ = "supplier_assessments"
+    id = Column(Integer, primary_key=True)
+    cve_id = Column(String(20), ForeignKey("vulnerabilities.cve_id"), nullable=False)
+    product = Column(String(150), nullable=False)
+    version = Column(String(80), nullable=False)
+    status = Column(String(24), nullable=False)
+    source = Column(Text, nullable=False)
+    source_url = Column(Text, nullable=True)
+    rationale = Column(Text, nullable=False)
 
 
 class WebObservation(Base):

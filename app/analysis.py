@@ -8,6 +8,7 @@ from .models import (
     Vulnerability,
     AuditRun,
     AuditSoftware,
+    SupplierAssessment,
 )
 from .audit import record
 
@@ -36,11 +37,30 @@ VENDOR_ALIASES = {
     'opensslproject': 'openssl',
     'curlproject': 'haxx',
 }
+PACKAGE_IDENTITIES = {
+    'curl': ('haxx', 'curl'),
+    'libcurl4': ('haxx', 'curl'),
+    'libcurl': ('haxx', 'curl'),
+    'openssl': ('openssl', 'openssl'),
+    'libssl3': ('openssl', 'openssl'),
+    'apache2': ('apache', 'http_server'),
+    'httpd': ('apache', 'http_server'),
+}
 
 
 def vendor_key(value):
     n = norm(value)
     return VENDOR_ALIASES.get(n, n)
+
+
+def normalized_identity(software):
+    """Return a known package identity without changing raw inventory data."""
+    if software.vendor.lower() not in ('unknown', ''):
+        return software.vendor, software.product, None
+    identity = PACKAGE_IDENTITIES.get(norm(software.product))
+    if not identity:
+        return software.vendor, software.product, None
+    return identity[0], identity[1], f'Сопоставлено по имени пакета «{software.product}»'
 
 
 def product_key(v):
@@ -115,6 +135,7 @@ def analyze(db, asset_id=None):
     if asset_id is not None:
         software = software.filter_by(asset_id=asset_id)
     all_rules = db.query(CpeRule).all()
+    assessments = db.query(SupplierAssessment).all()
     latest_runs = {}
     for s in software:
         if s.source in ('ssh', 'wmi', 'verified-import'):
@@ -136,13 +157,14 @@ def analyze(db, asset_id=None):
                     is_snapshot = False
                 if is_snapshot and not db.get(AuditSoftware, (latest.id, s.id)):
                     continue
+        normalized_vendor, normalized_product, identity_source = normalized_identity(s)
         rules = [
             r
             for r in all_rules
-            if product_key(r.product) == product_key(s.product)
+            if product_key(r.product) == product_key(normalized_product)
             and (
-                vendor_key(r.vendor) == vendor_key(s.vendor)
-                or s.vendor.lower() in ('unknown', '')
+                vendor_key(r.vendor) == vendor_key(normalized_vendor)
+                or (s.vendor.lower() in ('unknown', '') and not identity_source)
             )
         ]
         imported_ids = {r.cve_id for r in rules}
@@ -150,20 +172,44 @@ def analyze(db, asset_id=None):
             v
             for v in db.query(Vulnerability)
             if v.cve_id not in imported_ids
-            and product_key(v.product) == product_key(s.product)
+            and product_key(v.product) == product_key(normalized_product)
             and (
-                vendor_key(v.vendor) == vendor_key(s.vendor)
-                or s.vendor.lower() in ('unknown', '')
+                vendor_key(v.vendor) == vendor_key(normalized_vendor)
+                or (s.vendor.lower() in ('unknown', '') and not identity_source)
             )
+        )
+        assessment_rules = [
+            a for a in assessments
+            if product_key(a.product) == product_key(s.product)
+            and a.version == (s.version or '')
+        ]
+        imported_ids.update(r.cve_id for r in rules)
+        rules.extend(
+            db.get(Vulnerability, a.cve_id)
+            for a in assessment_rules
+            if a.cve_id not in imported_ids
         )
         for rule in rules:
             v = db.get(Vulnerability, rule.cve_id)
+            exact_assessment = next((a for a in assessment_rules if a.cve_id == v.cve_id), None)
+            # A package-name mapping helps choose a candidate rule, but is not
+            # evidence that the publisher or distribution fix is confirmed.
             identity_unknown = s.vendor.lower() in ('unknown', '')
+            # Rules carry the canonical spelling; matching was done above with
+            # aliases, so compare that canonical identity to its own bounds.
             canonical = SimpleNamespace(
                 vendor=rule.vendor, product=rule.product, version=s.version
             )
             status, why, missing = check(canonical, rule)
-            if identity_unknown:
+            decision_source = identity_source
+            decision_url = None
+            if exact_assessment:
+                status = exact_assessment.status
+                why = exact_assessment.rationale
+                missing = ''
+                decision_source = exact_assessment.source
+                decision_url = exact_assessment.source_url
+            if identity_unknown and not exact_assessment:
                 status = 'insufficient_data'
                 why = 'Найден кандидат по названию; производитель не подтверждён'
                 missing = 'производитель и идентификация продукта'
@@ -262,6 +308,8 @@ def analyze(db, asset_id=None):
                     rationale=why
                     + f"; правило: {getattr(rule, 'criteria', 'запись каталога')}",
                     missing_data=missing,
+                    decision_source=decision_source,
+                    decision_url=decision_url,
                 )
             )
     record(db, "analysis_run", findings=db.query(Finding).count())

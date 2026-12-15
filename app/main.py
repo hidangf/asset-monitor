@@ -29,6 +29,7 @@ from .models import (
     CpeBounds,
     CveConfiguration,
     Evidence,
+    SupplierAssessment,
 )
 from .analysis import analyze
 from .queue import ordered, cvss_value
@@ -36,6 +37,7 @@ from .evidence_import import import_snapshot
 from .web_safe import check
 from .inventory_import import load_payload
 from .nvd_import import import_payload
+from .supplier_assessment_import import import_payload as import_supplier_assessments
 from .audit import record
 from .collect import collect_ssh, collect_wmi, check_port
 from .secrets_store import encrypt, decrypt
@@ -53,6 +55,16 @@ if 'ssh_host_fingerprint' not in {
                 'ALTER TABLE asset_connections ADD COLUMN ssh_host_fingerprint VARCHAR(64)'
             )
         )
+if 'decision_source' not in {
+    column['name'] for column in inspect(engine).get_columns('findings')
+}:
+    with engine.begin() as connection:
+        connection.execute(text('ALTER TABLE findings ADD COLUMN decision_source TEXT'))
+if 'decision_url' not in {
+    column['name'] for column in inspect(engine).get_columns('findings')
+}:
+    with engine.begin() as connection:
+        connection.execute(text('ALTER TABLE findings ADD COLUMN decision_url TEXT'))
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
 tpl = Jinja2Templates(directory="app/templates")
 
@@ -835,6 +847,20 @@ async def import_nvd(file: UploadFile = File(...), db: Session = Depends(get_db)
     except (KeyError, TypeError, ValueError) as e:
         raise HTTPException(400, f"Invalid NVD JSON: {e}")
     return RedirectResponse("/", 303)
+
+
+@app.post("/imports/supplier-assessments")
+async def import_supplier_assessment_file(
+    file: UploadFile = File(...), db: Session = Depends(get_db)
+):
+    try:
+        count = import_supplier_assessments(await upload_json(file), db)
+        record(db, 'supplier_assessment_import', assessments=count)
+        db.commit()
+    except (TypeError, ValueError) as e:
+        db.rollback()
+        raise HTTPException(400, str(e))
+    return RedirectResponse("/?page=analysis", 303)
 
 
 @app.post("/web-check")
