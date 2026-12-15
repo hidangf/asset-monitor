@@ -2,7 +2,7 @@
 {% set training = 'synthetic' in f.vulnerability.snapshot or f.cve_id.startswith('CVE-2099-') %}
 <article class="finding-card">
   <div class="finding-title">
-    <div><b>{{ f.cve_id }}</b> · {{ f.asset.name }} · {{ f.software.product }} {{ f.software.version or '?' }}</div>
+    <div><b>{{ f.cve_id }}</b> · <a href="/assets/{{ f.asset.id }}?from=analysis">{{ f.asset.name }}</a> · {{ f.software.product }} {{ f.software.version or '?' }}</div>
     <div class="finding-badges"><span class="badge {{ f.status }}">{{ d.status_label }}</span>{% if f.decision_source %}<span class="badge source">{{ f.decision_source }}</span>{% endif %}{% if training %}<span class="badge training">Учебная запись</span>{% endif %}</div>
   </div>
   <p class="finding-brief"><b>Очередь:</b> {% if d.kev is sameas true %}KEV{% elif d.kev is sameas false %}KEV: нет{% else %}KEV: нет данных{% endif %} · {% if d.exposure == 'external' %}внешняя доступность{% elif d.exposure == 'internal' %}внутренняя доступность{% else %}доступность неизвестна{% endif %} · критичность {{ d.criticality }}</p>

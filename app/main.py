@@ -126,7 +126,12 @@ def home(request: Request, db: Session = Depends(get_db)):
         "confirmed": sum(x.status == "confirmed" for x in findings),
         "not_affected": sum(x.status == "not_affected" for x in findings),
         "insufficient_data": sum(x.status == "insufficient_data" for x in findings),
+        "assets_with_software": db.query(Software.asset_id).distinct().count(),
     }
+    latest_analysis = (
+        db.query(AuditEvent).filter_by(event_type='analysis_run')
+        .order_by(AuditEvent.created_at.desc(), AuditEvent.id.desc()).first()
+    )
     page = request.query_params.get("page", "assets")
     if page not in ("assets", "analysis", "imports", "web", "reports"):
         page = "assets"
@@ -147,6 +152,8 @@ def home(request: Request, db: Session = Depends(get_db)):
             "done": request.query_params.get('done'),
             "batch_success": request.query_params.get('success', '0'),
             "batch_failed": request.query_params.get('failed', '0'),
+            "notice": request.query_params.get('notice'),
+            "latest_analysis": latest_analysis,
         },
     )
 
@@ -294,6 +301,7 @@ def asset_detail(asset_id: int, request: Request, db: Session = Depends(get_db))
             'latest_system': latest,
             'stale_software': stale_software,
             'remediations': {x.cve_id: x for x in db.query(Remediation)},
+            'notice': request.query_params.get('notice'),
         },
     )
 
@@ -430,7 +438,7 @@ def asset_analyze(
         raise HTTPException(404, 'Актив не найден')
     conn = db.get(AssetConnection, asset_id)
     if not conn:
-        raise HTTPException(400, 'Способ подключения не задан')
+        return RedirectResponse(f'/assets/{asset_id}?notice=connection_required', 303)
     result = None
     observed = []
     try:
