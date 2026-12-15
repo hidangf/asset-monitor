@@ -568,9 +568,23 @@ def batch_audit(asset_ids: list[int] = Form(...), db: Session = Depends(get_db))
     success = 0
     failed = 0
     for asset_id in ids:
+        connection = db.get(AssetConnection, asset_id)
+        if not connection:
+            db.add(
+                AuditRun(
+                    asset_id=asset_id,
+                    method='unknown',
+                    status='failed',
+                    details=json.dumps(
+                        {'error': 'Подключение не настроено: откройте карточку актива и выберите способ проверки.'},
+                        ensure_ascii=False,
+                    ),
+                )
+            )
+            db.commit()
+            failed += 1
+            continue
         try:
-            if not db.get(AssetConnection, asset_id):
-                raise ValueError('Способ подключения не задан')
             asset_analyze(asset_id, password='', db=db)
             last = (
                 db.query(AuditRun)

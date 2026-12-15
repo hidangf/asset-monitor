@@ -671,6 +671,13 @@ class AnalysisTests(unittest.TestCase):
         self.assertEqual(audit.call_count, 2)
         self.assertIn('failed=', response.headers['location'])
 
+    def test_batch_records_actionable_missing_connection(self):
+        response = batch_audit([1], self.db)
+        audit = self.db.query(AuditRun).filter_by(asset_id=1).one()
+        self.assertEqual(audit.status, 'failed')
+        self.assertIn('Подключение не настроено', audit.details)
+        self.assertIn('failed=1', response.headers['location'])
+
     def test_ssh_output_without_complete_marker_is_rejected(self):
         import sys, types
 
