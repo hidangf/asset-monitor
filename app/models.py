@@ -124,6 +124,7 @@ class SupplierAssessment(Base):
     __tablename__ = "supplier_assessments"
     id = Column(Integer, primary_key=True)
     cve_id = Column(String(20), ForeignKey("vulnerabilities.cve_id"), nullable=False)
+    vendor = Column(String(100), nullable=False)
     product = Column(String(150), nullable=False)
     version = Column(String(80), nullable=False)
     platform = Column(String(80), nullable=False)

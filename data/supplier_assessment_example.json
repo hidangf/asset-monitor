@@ -1,7 +1,7 @@
 {
   "format": "asset-monitor-supplier-assessments-v1",
   "assessments": [{
-    "cve_id": "CVE-2022-3602", "product": "openssl", "version": "3.5.1-1", "platform": "debian:13",
+    "cve_id": "CVE-2022-3602", "vendor": "openssl", "product": "openssl", "version": "3.5.1-1", "platform": "debian:13",
     "status": "not_affected", "source": "Пример: бюллетень поставщика",
     "source_url": "https://security-tracker.debian.org/tracker/CVE-2022-3602",
     "rationale": "Пример точного вывода для конкретной версии пакета; перед применением подтвердите статус и дату в бюллетене поставщика."

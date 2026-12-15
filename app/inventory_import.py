@@ -99,13 +99,14 @@ def load_payload(data, db):
             if 'platform' in item:
                 asset.platform = item['platform'].strip().lower()
         if item.get('connection_type') in ('ssh', 'wmi', 'rdp', 'web'):
-            db.merge(
-                AssetConnection(
-                    asset_id=asset.id,
-                    connection_type=item['connection_type'],
-                    username=item.get('username'),
-                )
-            )
+            connection = db.get(AssetConnection, asset.id)
+            if connection is None:
+                connection = AssetConnection(asset_id=asset.id)
+                db.add(connection)
+            connection.connection_type = item['connection_type']
+            connection.username = item.get('username')
+            if 'ssh_host_fingerprint' in item:
+                connection.ssh_host_fingerprint = item['ssh_host_fingerprint']
         imported = []
         for sw in item.get("software", []):
             vendor, product, version, source = (

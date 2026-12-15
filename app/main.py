@@ -77,11 +77,17 @@ if 'platform' not in {
 }:
     with engine.begin() as connection:
         connection.execute(text('ALTER TABLE supplier_assessments ADD COLUMN platform VARCHAR(80)'))
+if 'vendor' not in {
+    column['name'] for column in inspect(engine).get_columns('supplier_assessments')
+}:
+    with engine.begin() as connection:
+        connection.execute(text("ALTER TABLE supplier_assessments ADD COLUMN vendor VARCHAR(100) NOT NULL DEFAULT 'unknown'"))
 with engine.begin() as connection:
+    connection.execute(text('DROP INDEX IF EXISTS uq_supplier_assessment_context'))
     connection.execute(
         text(
             'CREATE UNIQUE INDEX IF NOT EXISTS uq_supplier_assessment_context '
-            'ON supplier_assessments (cve_id, product, version, platform)'
+            'ON supplier_assessments (cve_id, vendor, product, version, platform)'
         )
     )
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
@@ -633,6 +639,7 @@ def asset_export(asset_id: int, db: Session = Depends(get_db)):
                 'platform': a.platform,
                 'connection_type': c.connection_type if c else 'web',
                 'username': c.username if c else None,
+                'ssh_host_fingerprint': c.ssh_host_fingerprint if c else None,
                 'software': [
                     {
                         'vendor': s.vendor,
@@ -878,12 +885,13 @@ async def import_supplier_assessment_file(
 ):
     try:
         count = import_supplier_assessments(await upload_json(file), db)
+        analyze(db)
         record(db, 'supplier_assessment_import', assessments=count)
         db.commit()
     except (TypeError, ValueError) as e:
         db.rollback()
         raise HTTPException(400, str(e))
-    return RedirectResponse("/?page=analysis", 303)
+    return RedirectResponse("/?page=analysis&done=1", 303)
 
 
 @app.post("/web-check")

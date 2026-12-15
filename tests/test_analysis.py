@@ -1,4 +1,4 @@
-import json, os, tempfile, unittest
+import asyncio, json, os, tempfile, unittest
 from starlette.requests import Request
 
 fd, path = tempfile.mkstemp()
@@ -32,7 +32,7 @@ from app.collect import (
     PinnedHostKeyPolicy,
 )
 from app.curated_catalog import seed
-from unittest.mock import patch, Mock
+from unittest.mock import AsyncMock, patch, Mock
 from app.main import (
     add_asset,
     add_software,
@@ -44,6 +44,7 @@ from app.main import (
     asset_analyze,
     catalog_export,
     asset_export,
+    import_supplier_assessment_file,
     update_credentials,
     batch_audit,
     allowed_request,
@@ -605,6 +606,22 @@ class AnalysisTests(unittest.TestCase):
             1,
         )
 
+    def test_export_import_preserves_ssh_fingerprint(self):
+        fingerprint = 'SHA256:exportedPinnedServerKey'
+        self.db.add(AssetConnection(
+            asset_id=1, connection_type='ssh', username='lab',
+            ssh_host_fingerprint=fingerprint,
+        ))
+        self.db.commit()
+        exported = json.loads(asset_export(1, self.db).body)
+        self.assertEqual(exported['assets'][0]['ssh_host_fingerprint'], fingerprint)
+        load_payload(exported, self.db)
+        self.assertEqual(self.db.get(AssetConnection, 1).ssh_host_fingerprint, fingerprint)
+        legacy = json.loads(json.dumps(exported))
+        del legacy['assets'][0]['ssh_host_fingerprint']
+        load_payload(legacy, self.db)
+        self.assertEqual(self.db.get(AssetConnection, 1).ssh_host_fingerprint, fingerprint)
+
     def test_changing_user_removes_old_secret(self):
         self.db.add_all(
             [
@@ -684,6 +701,36 @@ class AnalysisTests(unittest.TestCase):
             PinnedHostKeyPolicy(fingerprint).missing_host_key(
                 Mock(), '192.0.2.1', other
             )
+
+    def test_pinned_ssh_host_key_is_checked_after_known_host_connection(self):
+        import sys, types
+
+        expected = Mock()
+        expected.asbytes.return_value = b'expected-host-key'
+        actual = Mock()
+        actual.asbytes.return_value = b'other-host-key'
+        client = Mock()
+        client.get_transport.return_value.get_remote_server_key.return_value = actual
+        module = types.SimpleNamespace(
+            SSHClient=Mock(return_value=client),
+            RejectPolicy=Mock(),
+            AutoAddPolicy=Mock(),
+        )
+        with patch.dict(sys.modules, {'paramiko': module}):
+            with self.assertRaisesRegex(ValueError, 'не совпадает'):
+                collect_ssh(
+                    '192.0.2.1', 'user', '', 'linux', ssh_host_fingerprint(expected)
+                )
+        client.exec_command.assert_not_called()
+
+    def test_supplier_import_recalculates_findings(self):
+        file = Mock()
+        with patch('app.main.upload_json', new=AsyncMock(return_value={})), \
+             patch('app.main.import_supplier_assessments', return_value=1), \
+             patch('app.main.analyze') as recalculate:
+            response = asyncio.run(import_supplier_assessment_file(file, self.db))
+        recalculate.assert_called_once_with(self.db)
+        self.assertEqual(response.headers['location'], '/?page=analysis&done=1')
 
     def test_first_ssh_audit_pins_observed_server_key(self):
         self.db.add(AssetConnection(asset_id=1, connection_type='ssh', username='lab'))

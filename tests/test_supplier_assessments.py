@@ -40,13 +40,13 @@ class SupplierAssessmentTests(unittest.TestCase):
         self.assertEqual(self.db.get(Software, 1).vendor, 'unknown')
 
     def test_exact_supplier_assessment_overrides_general_match(self):
-        self.db.add(Software(asset_id=1, vendor='unknown', product='openssl',
+        self.db.add(Software(asset_id=1, vendor='openssl', product='openssl',
                              version='3.0.1-1vendorfix', source='ssh'))
         self.db.commit()
         import_payload({
             'format': 'asset-monitor-supplier-assessments-v1',
             'assessments': [{
-                'cve_id': 'CVE-2022-3602', 'product': 'openssl',
+                'cve_id': 'CVE-2022-3602', 'vendor': 'openssl', 'product': 'openssl',
                 'version': '3.0.1-1vendorfix', 'platform': 'debian:13', 'status': 'not_affected',
                 'source': 'Vendor advisory', 'rationale': 'Patched by backport',
             }],
@@ -58,10 +58,10 @@ class SupplierAssessmentTests(unittest.TestCase):
         self.assertIn('Patched by backport', finding.rationale)
 
     def test_reports_preserve_supplier_decision_source(self):
-        self.db.add(Software(asset_id=1, vendor='unknown', product='openssl', version='3.0.1-1', source='ssh'))
+        self.db.add(Software(asset_id=1, vendor='openssl', product='openssl', version='3.0.1-1', source='ssh'))
         self.db.commit()
         import_payload({'format': 'asset-monitor-supplier-assessments-v1', 'assessments': [{
-            'cve_id': 'CVE-2022-3602', 'product': 'openssl', 'version': '3.0.1-1',
+            'cve_id': 'CVE-2022-3602', 'vendor': 'openssl', 'product': 'openssl', 'version': '3.0.1-1',
             'platform': 'debian:13', 'status': 'not_affected', 'source': 'Debian tracker',
             'source_url': 'https://example.invalid/advisory', 'rationale': 'Fixed by backport',
         }]}, self.db)
@@ -77,12 +77,12 @@ class SupplierAssessmentTests(unittest.TestCase):
     def test_supplier_assessment_does_not_cross_platforms(self):
         self.db.add(Asset(name='other', ip_address='192.0.2.10', platform='ubuntu:24.04'))
         self.db.add_all([
-            Software(asset_id=1, vendor='unknown', product='openssl', version='3.0.1-1', source='ssh'),
-            Software(asset_id=2, vendor='unknown', product='openssl', version='3.0.1-1', source='ssh'),
+            Software(asset_id=1, vendor='openssl', product='openssl', version='3.0.1-1', source='ssh'),
+            Software(asset_id=2, vendor='openssl', product='openssl', version='3.0.1-1', source='ssh'),
         ])
         self.db.commit()
         import_payload({'format': 'asset-monitor-supplier-assessments-v1', 'assessments': [{
-            'cve_id': 'CVE-2022-3602', 'product': 'openssl', 'version': '3.0.1-1',
+            'cve_id': 'CVE-2022-3602', 'vendor': 'openssl', 'product': 'openssl', 'version': '3.0.1-1',
             'platform': 'debian:13', 'status': 'not_affected', 'source': 'Debian tracker',
             'rationale': 'Fixed by Debian backport',
         }]}, self.db)
@@ -102,7 +102,7 @@ class SupplierAssessmentTests(unittest.TestCase):
 
     def test_duplicate_context_is_rejected_before_write(self):
         entry = {
-            'cve_id': 'CVE-2022-3602', 'product': 'openssl', 'version': '3.0.1-1',
+            'cve_id': 'CVE-2022-3602', 'vendor': 'openssl', 'product': 'openssl', 'version': '3.0.1-1',
             'platform': 'debian:13', 'status': 'not_affected', 'source': 'Debian tracker',
             'rationale': 'Fixed by backport',
         }
@@ -112,7 +112,7 @@ class SupplierAssessmentTests(unittest.TestCase):
 
     def test_unknown_platform_is_rejected_and_cannot_match(self):
         entry = {
-            'cve_id': 'CVE-2022-3602', 'product': 'openssl', 'version': '3.0.1-1',
+            'cve_id': 'CVE-2022-3602', 'vendor': 'openssl', 'product': 'openssl', 'version': '3.0.1-1',
             'platform': 'unknown', 'status': 'not_affected', 'source': 'Vendor',
             'rationale': 'Unsafe context',
         }
@@ -126,7 +126,7 @@ class SupplierAssessmentTests(unittest.TestCase):
         self.db.add(Software(asset_id=1, vendor='unknown', product='libcurl4', version='8.3.0', source='ssh'))
         self.db.commit()
         import_payload({'format': 'asset-monitor-supplier-assessments-v1', 'assessments': [{
-            'cve_id': 'CVE-2023-38545', 'product': 'curl', 'version': '8.3.0',
+            'cve_id': 'CVE-2023-38545', 'vendor': 'haxx', 'product': 'curl', 'version': '8.3.0',
             'platform': 'debian:13', 'status': 'not_affected', 'source': 'Vendor',
             'rationale': 'Only curl package',
         }]}, self.db)
@@ -141,10 +141,10 @@ class SupplierAssessmentTests(unittest.TestCase):
         self.db.add(rule)
         self.db.flush()
         self.db.add(CpeBounds(rule_id=rule.id, start_exclusive=False))
-        self.db.add(Software(asset_id=1, vendor='unknown', product='openssl', version='3.0.1-1', source='ssh'))
+        self.db.add(Software(asset_id=1, vendor='openssl', product='openssl', version='3.0.1-1', source='ssh'))
         self.db.commit()
         import_payload({'format': 'asset-monitor-supplier-assessments-v1', 'assessments': [{
-            'cve_id': 'CVE-2022-3602', 'product': 'openssl', 'version': '3.0.1-1',
+            'cve_id': 'CVE-2022-3602', 'vendor': 'openssl', 'product': 'openssl', 'version': '3.0.1-1',
             'platform': 'debian:13', 'status': 'not_affected', 'source': 'Vendor',
             'rationale': 'Backport applied',
         }]}, self.db)
@@ -152,6 +152,20 @@ class SupplierAssessmentTests(unittest.TestCase):
         finding = self.db.query(Finding).one()
         self.assertEqual(finding.status, 'not_affected')
         self.assertEqual(finding.rationale, 'Backport applied')
+
+    def test_supplier_assessment_requires_matching_known_vendor(self):
+        self.db.add(Software(asset_id=1, vendor='other-vendor', product='openssl',
+                             version='3.0.1-1', source='ssh'))
+        self.db.commit()
+        import_payload({'format': 'asset-monitor-supplier-assessments-v1', 'assessments': [{
+            'cve_id': 'CVE-2022-3602', 'vendor': 'openssl', 'product': 'openssl',
+            'version': '3.0.1-1', 'platform': 'debian:13', 'status': 'not_affected',
+            'source': 'OpenSSL advisory', 'rationale': 'Only applies to OpenSSL package',
+        }]}, self.db)
+        analyze(self.db)
+        finding = self.db.query(Finding).one()
+        self.assertEqual(finding.status, 'insufficient_data')
+        self.assertNotEqual(finding.decision_source, 'OpenSSL advisory')
 
 
 if __name__ == '__main__':

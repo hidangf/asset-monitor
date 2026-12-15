@@ -128,6 +128,14 @@ def collect_ssh(host, username, password, os_type, host_fingerprint=None):
             look_for_keys=not bool(password),
             allow_agent=not bool(password),
         )
+        if host_fingerprint:
+            actual = ssh_host_fingerprint(
+                client.get_transport().get_remote_server_key()
+            )
+            if actual != host_fingerprint:
+                raise ValueError(
+                    f'Ключ SSH-сервера не совпадает с закреплённым отпечатком: получен {actual}'
+                )
         command = (
             'powershell -NoProfile -NonInteractive -EncodedCommand '
             + base64.b64encode(WINDOWS_SSH_SCRIPT.encode('utf-16le')).decode('ascii')

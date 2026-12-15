@@ -190,7 +190,7 @@ def analyze(db, asset_id=None):
                 or (s.vendor.lower() in ('unknown', '') and not identity_source)
             )
         )
-        assessment_rules = [
+        assessment_candidates = [
             a for a in assessments
             if a.product == s.product.strip().lower()
             and a.version == (s.version or '')
@@ -198,16 +198,24 @@ def analyze(db, asset_id=None):
             and a.platform != 'unknown'
             and s.asset.platform != 'unknown'
         ]
+        assessment_rules = [
+            a for a in assessment_candidates
+            if s.vendor.lower() not in ('unknown', '')
+            and vendor_key(a.vendor) == vendor_key(s.vendor)
+        ]
         imported_ids.update(r.cve_id for r in rules)
         rules.extend(
             db.get(Vulnerability, a.cve_id)
-            for a in assessment_rules
+            for a in assessment_candidates
             if a.cve_id not in imported_ids
         )
         for rule in rules:
             bounds = None
             v = db.get(Vulnerability, rule.cve_id)
             exact_assessment = next((a for a in assessment_rules if a.cve_id == v.cve_id), None)
+            assessment_context_mismatch = next(
+                (a for a in assessment_candidates if a.cve_id == v.cve_id), None
+            )
             # Rules carry the canonical spelling; matching was done above with
             # aliases, so compare that canonical identity to its own bounds.
             canonical = SimpleNamespace(
@@ -240,6 +248,10 @@ def analyze(db, asset_id=None):
                 missing = 'производитель и идентификация продукта'
                 if not s.version or not key(s.version):
                     missing += ', поддерживаемый формат версии'
+            if assessment_context_mismatch and not exact_assessment:
+                status = 'insufficient_data'
+                why = 'Вывод поставщика относится к пакету с другим или неизвестным происхождением'
+                missing = 'подтверждённое происхождение пакета'
             if (
                 not exact_assessment
                 and isinstance(rule, Vulnerability)
