@@ -60,7 +60,13 @@ def import_payload(data, db, commit=True):
         metrics = cve.get("metrics", {})
         if not isinstance(metrics, dict):
             raise ValueError('NVD metrics must be an object')
-        for metric_name in ("cvssMetricV40", "cvssMetricV31", "cvssMetricV30", "cvssMetricV2"):
+        metric_versions = (
+            ("cvssMetricV40", "4.0"),
+            ("cvssMetricV31", "3.1"),
+            ("cvssMetricV30", "3.0"),
+            ("cvssMetricV2", "2.0"),
+        )
+        for metric_name, _ in metric_versions:
             entries = metrics.get(metric_name)
             if entries is None:
                 continue
@@ -71,8 +77,9 @@ def import_payload(data, db, commit=True):
                 or not isinstance(entries[0].get("cvssData"), dict)
                 or isinstance(entries[0]["cvssData"].get("baseScore"), bool)
                 or not isinstance(entries[0]["cvssData"].get("baseScore"), (int, float))
+                or not 0 <= entries[0]["cvssData"]["baseScore"] <= 10
             ):
-                raise ValueError('NVD metric must contain a numeric base score')
+                raise ValueError('NVD metric must contain a base score from 0 to 10')
         descriptions = cve.get('descriptions') or [{"value": "No description"}]
         if (
             not isinstance(descriptions, list)
@@ -81,19 +88,19 @@ def import_payload(data, db, commit=True):
             or not isinstance(descriptions[0].get('value'), str)
         ):
             raise ValueError('NVD descriptions must contain a text value')
-        score = next(
-            (
-                float(metrics[x][0]["cvssData"]["baseScore"])
-                for x in ("cvssMetricV40", "cvssMetricV31", "cvssMetricV30")
-                if metrics.get(x)
-            ),
-            0.0,
+        selected_metric = next(
+            ((name, version) for name, version in metric_versions if metrics.get(name)),
+            None,
         )
-        has_cvss = any(
-            metrics.get(x) for x in ("cvssMetricV40", "cvssMetricV31", "cvssMetricV30")
+        score = (
+            float(metrics[selected_metric[0]][0]["cvssData"]["baseScore"])
+            if selected_metric
+            else 0.0
         )
+        has_cvss = selected_metric is not None
         evidence = db.get(Evidence, cve["id"]) or Evidence(cve_id=cve["id"])
         evidence.cvss_known = has_cvss
+        evidence.cvss_version = selected_metric[1] if selected_metric else None
         db.add(evidence)
         vendor, product = valid[0][3]
         db.merge(

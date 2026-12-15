@@ -18,6 +18,7 @@ from app.models import (
     WebObservation,
     AuditSoftware,
     CveConfiguration,
+    Evidence,
 )
 from app.analysis import analyze
 from app.nvd_import import import_file, import_payload
@@ -817,6 +818,39 @@ class AnalysisTests(unittest.TestCase):
         }
         with self.assertRaisesRegex(ValueError, 'metrics'):
             import_payload(payload, self.db)
+
+    def test_nvd_preserves_cvss_v2_and_rejects_invalid_score(self):
+        def payload(cve_id, score):
+            return {
+                'vulnerabilities': [
+                    {
+                        'cve': {
+                            'id': cve_id,
+                            'configurations': [
+                                {
+                                    'cpeMatch': [
+                                        {
+                                            'vulnerable': True,
+                                            'criteria': 'cpe:2.3:a:acme:portal:*:*:*:*:*:*:*:*',
+                                        }
+                                    ]
+                                }
+                            ],
+                            'metrics': {
+                                'cvssMetricV2': [{'cvssData': {'baseScore': score}}]
+                            },
+                        }
+                    }
+                ]
+            }
+
+        import_payload(payload('CVE-2026-9997', 9.3), self.db)
+        self.assertEqual(self.db.get(Vulnerability, 'CVE-2026-9997').cvss, 9.3)
+        evidence = self.db.get(Evidence, 'CVE-2026-9997')
+        self.assertTrue(evidence.cvss_known)
+        self.assertEqual(evidence.cvss_version, '2.0')
+        with self.assertRaisesRegex(ValueError, '0 to 10'):
+            import_payload(payload('CVE-2026-9996', 11), self.db)
 
 
 if __name__ == "__main__":

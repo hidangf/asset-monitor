@@ -65,6 +65,11 @@ if 'decision_url' not in {
 }:
     with engine.begin() as connection:
         connection.execute(text('ALTER TABLE findings ADD COLUMN decision_url TEXT'))
+if 'cvss_version' not in {
+    column['name'] for column in inspect(engine).get_columns('vulnerability_evidence')
+}:
+    with engine.begin() as connection:
+        connection.execute(text('ALTER TABLE vulnerability_evidence ADD COLUMN cvss_version VARCHAR(8)'))
 if 'platform' not in {
     column['name'] for column in inspect(engine).get_columns('assets')
 }:
@@ -1010,6 +1015,7 @@ def report(db: Session = Depends(get_db)):
             "exposure",
             "criticality",
             "cvss",
+            "cvss_version",
             "epss",
             "epss_date",
             "epss_source",
@@ -1039,6 +1045,7 @@ def report(db: Session = Depends(get_db)):
                 d['exposure'],
                 d['criticality'],
                 d['cvss'],
+                d['cvss_version'],
                 d['epss'],
                 d['epss_date'],
                 d['epss_source'],
@@ -1131,6 +1138,7 @@ def analysis_report(db: Session = Depends(get_db)):
                 "cve": {
                     "id": f.cve_id,
                     "cvss": d["cvss"],
+                    "cvss_version": d["cvss_version"],
                     "epss": d["epss"],
                     "epss_date": d["epss_date"],
                     "epss_source": d["epss_source"],

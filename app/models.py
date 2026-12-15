@@ -65,6 +65,7 @@ class Evidence(Base):
     __tablename__ = 'vulnerability_evidence'
     cve_id = Column(String(20), ForeignKey('vulnerabilities.cve_id'), primary_key=True)
     cvss_known = Column(Boolean, nullable=True)
+    cvss_version = Column(String(8), nullable=True)
     kev = Column(Boolean, nullable=True)
     kev_date = Column(String(10), nullable=True)
     kev_source = Column(Text, nullable=True)

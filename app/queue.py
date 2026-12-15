@@ -38,6 +38,7 @@ def describe(f, evidence, current_epss_date):
         ),
         'criticality': f.asset.criticality,
         'cvss': cvss,
+        'cvss_version': e.cvss_version if e else None,
         'epss': epss,
         'epss_date': e.epss_date if e else None,
         'epss_source': e.epss_source if e else None,
