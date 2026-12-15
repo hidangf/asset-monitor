@@ -488,7 +488,7 @@ class AnalysisTests(unittest.TestCase):
             asset_analyze(1, password='', db=self.db)
             self.assertEqual(
                 self.db.query(Finding)
-                .filter_by(cve_id='CVE-2023-38545', status='insufficient_data')
+                .filter_by(cve_id='CVE-2023-38545', status='not_affected')
                 .count(),
                 1,
             )
@@ -527,7 +527,7 @@ class AnalysisTests(unittest.TestCase):
         )
         self.assertEqual(
             self.db.query(Finding).filter_by(cve_id='CVE-2022-3602').one().status,
-            'insufficient_data',
+            'not_affected',
         )
 
     def test_imported_cpe_does_not_hide_unrelated_curated_cves(self):

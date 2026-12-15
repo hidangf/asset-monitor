@@ -58,7 +58,8 @@ class PositiveMatchTests(unittest.TestCase):
         ]:
             with self.subTest(vendor=vendor, version=version):
                 self.assertEqual(
-                    self.finding(vendor, 'curl', version).status, 'insufficient_data'
+                    self.finding(vendor, 'curl', version).status,
+                    'not_affected' if version == '8.4.0' else 'insufficient_data',
                 )
 
     def test_curated_apache_conditions_do_not_block_product_match(self):

@@ -76,6 +76,12 @@ def key(v):
     )
 
 
+def upstream_package_version(value):
+    """Extract an upstream numeric version from a package-manager version."""
+    match = re.fullmatch(r"(\d+(?:\.\d+){0,5})(?:[-+~:].*)?", value or '')
+    return match.group(1) if match else value
+
+
 def compare(a, b):
     a, b = key(a), key(b)
     if a is None or b is None:
@@ -192,15 +198,23 @@ def analyze(db, asset_id=None):
         for rule in rules:
             v = db.get(Vulnerability, rule.cve_id)
             exact_assessment = next((a for a in assessment_rules if a.cve_id == v.cve_id), None)
-            # A package-name mapping helps choose a candidate rule, but is not
-            # evidence that the publisher or distribution fix is confirmed.
-            identity_unknown = s.vendor.lower() in ('unknown', '')
             # Rules carry the canonical spelling; matching was done above with
             # aliases, so compare that canonical identity to its own bounds.
             canonical = SimpleNamespace(
-                vendor=rule.vendor, product=rule.product, version=s.version
+                vendor=rule.vendor,
+                product=rule.product,
+                version=(
+                    upstream_package_version(s.version)
+                    if identity_source else s.version
+                ),
             )
             status, why, missing = check(canonical, rule)
+            # A package-name mapping can safely exclude a CVE after its upper
+            # version bound, but cannot by itself prove that an in-range
+            # package is exposed or not backported.
+            identity_unknown = s.vendor.lower() in ('unknown', '') and (
+                not identity_source or status != 'not_affected'
+            )
             decision_source = identity_source
             decision_url = None
             if exact_assessment:

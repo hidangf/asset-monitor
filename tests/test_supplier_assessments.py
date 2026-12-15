@@ -34,7 +34,7 @@ class SupplierAssessmentTests(unittest.TestCase):
         self.db.commit()
         analyze(self.db)
         finding = self.db.query(Finding).one()
-        self.assertEqual(finding.status, 'insufficient_data')
+        self.assertEqual(finding.status, 'not_affected')
         self.assertIn('Сопоставлено по имени пакета', finding.decision_source)
         self.assertEqual(self.db.get(Software, 1).vendor, 'unknown')
 
