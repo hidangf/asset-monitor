@@ -711,8 +711,11 @@ class AnalysisTests(unittest.TestCase):
         actual.asbytes.return_value = b'other-host-key'
         client = Mock()
         client.get_transport.return_value.get_remote_server_key.return_value = actual
+        transport = Mock()
+        transport.get_remote_server_key.return_value = actual
         module = types.SimpleNamespace(
             SSHClient=Mock(return_value=client),
+            Transport=Mock(return_value=transport),
             RejectPolicy=Mock(),
             AutoAddPolicy=Mock(),
         )
@@ -722,6 +725,7 @@ class AnalysisTests(unittest.TestCase):
                     '192.0.2.1', 'user', '', 'linux', ssh_host_fingerprint(expected)
                 )
         client.exec_command.assert_not_called()
+        client.connect.assert_not_called()
 
     def test_supplier_import_recalculates_findings(self):
         file = Mock()

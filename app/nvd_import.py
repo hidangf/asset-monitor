@@ -19,11 +19,12 @@ def cpe_parts(criteria):
     return (p[3], p[4]) if len(p) >= 6 and p[:2] == ["cpe", "2.3"] else None
 
 
-def matches(nodes):
+def matches(nodes, negated=False):
     for node in nodes:
+        node_negated = negated or bool(node.get('negate'))
         for m in node.get("cpeMatch", []):
-            yield node.get("operator", "OR"), m
-        yield from matches(node.get("nodes", []))
+            yield node.get("operator", "OR"), node_negated, m
+        yield from matches(node.get("nodes", []), node_negated)
 
 
 def import_payload(data, db):
@@ -32,8 +33,8 @@ def import_payload(data, db):
         cve = item["cve"]
         raw = list(matches(cve.get("configurations", [])))
         valid = [
-            (op, m, cpe_parts(m.get("criteria", "")))
-            for op, m in raw
+            (op, negate, m, cpe_parts(m.get("criteria", "")))
+            for op, negate, m in raw
             if m.get("vulnerable") and cpe_parts(m.get("criteria", ""))
         ]
         if not valid:
@@ -53,7 +54,7 @@ def import_payload(data, db):
         evidence = db.get(Evidence, cve["id"]) or Evidence(cve_id=cve["id"])
         evidence.cvss_known = has_cvss
         db.add(evidence)
-        vendor, product = valid[0][2]
+        vendor, product = valid[0][3]
         db.merge(
             Vulnerability(
                 cve_id=cve["id"],
@@ -90,7 +91,7 @@ def import_payload(data, db):
                 synchronize_session=False
             )
         db.query(CpeRule).filter_by(cve_id=cve['id']).delete()
-        for op, m, (vendor, product) in valid:
+        for op, negate, m, (vendor, product) in valid:
             rule = CpeRule(
                 cve_id=cve['id'],
                 vendor=vendor,
@@ -100,7 +101,7 @@ def import_payload(data, db):
                 version_end=m.get('versionEndIncluding')
                 or m.get('versionEndExcluding'),
                 end_inclusive=bool(m.get('versionEndIncluding')),
-                node_operator=op,
+                node_operator='NEGATED' if negate else op,
                 criteria=m['criteria'],
             )
             db.add(rule)

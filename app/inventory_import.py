@@ -4,7 +4,7 @@ import argparse, ipaddress, json
 from datetime import datetime
 from pathlib import Path
 from .db import Base, SessionLocal, engine
-from .models import Asset, Software, AssetConnection, AuditRun, AuditSoftware
+from .models import Asset, Software, AssetConnection, AssetSecret, AuditRun, AuditSoftware
 from .audit import record
 
 REQUIRED_ASSET = {"name", "ip_address"}
@@ -100,13 +100,22 @@ def load_payload(data, db):
                 asset.platform = item['platform'].strip().lower()
         if item.get('connection_type') in ('ssh', 'wmi', 'rdp', 'web'):
             connection = db.get(AssetConnection, asset.id)
+            previous_type = connection.connection_type if connection else None
+            previous_username = connection.username if connection else None
             if connection is None:
                 connection = AssetConnection(asset_id=asset.id)
                 db.add(connection)
             connection.connection_type = item['connection_type']
             connection.username = item.get('username')
-            if 'ssh_host_fingerprint' in item:
+            if item.get('ssh_host_fingerprint'):
                 connection.ssh_host_fingerprint = item['ssh_host_fingerprint']
+            if previous_type and (
+                previous_type != connection.connection_type
+                or previous_username != connection.username
+            ):
+                secret = db.get(AssetSecret, asset.id)
+                if secret:
+                    db.delete(secret)
         imported = []
         for sw in item.get("software", []):
             vendor, product, version, source = (

@@ -2,7 +2,7 @@
 
 import argparse, json, os, time
 from html.parser import HTMLParser
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -75,26 +75,29 @@ def check(url, method="GET"):
         body = e.read(MAX_BYTES)
         headers = dict(e.headers)
         status = e.code
+    except (URLError, OSError, TimeoutError) as e:
+        raise ValueError('Не удалось подключиться к веб-адресу или истекло время ожидания') from e
+    headers = {name.lower(): value for name, value in headers.items()}
     report = {
         "url": url,
         "method": method,
         "status_code": status,
-        "content_type": headers.get("Content-Type", ""),
+        "content_type": headers.get("content-type", ""),
         "bytes_observed": len(body),
         "security_headers": {
             h: h in headers
             for h in (
-                "Content-Security-Policy",
-                "Strict-Transport-Security",
-                "X-Content-Type-Options",
-                "X-Frame-Options",
-                "Referrer-Policy",
+                "content-security-policy",
+                "strict-transport-security",
+                "x-content-type-options",
+                "x-frame-options",
+                "referrer-policy",
             )
         },
     }
     report['response_time_seconds'] = round(time.monotonic() - start, 3)
-    report['server'] = headers.get('Server')
-    report['powered_by'] = headers.get('X-Powered-By')
+    report['server'] = headers.get('server')
+    report['powered_by'] = headers.get('x-powered-by')
     if method == "GET" and "html" in report["content_type"].lower():
         parser = Title()
         parser.feed(body.decode("utf-8", "replace"))

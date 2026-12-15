@@ -1,8 +1,8 @@
 """Read-only bounded collection for an explicitly selected asset."""
 
-import base64, hashlib, json, socket, subprocess
+import base64, hashlib, json, socket, subprocess, time
 
-LINUX_COMMAND = r'''LC_ALL=C; printf 'HOST\t'; hostname; printf 'KERNEL\t'; uname -sr; printf 'CPU\t'; (grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- || uname -m); printf 'MEMORY_KB\t'; awk '/MemTotal/ {print $2}' /proc/meminfo; printf 'DISK\t'; df -Pk / | awk 'NR==2 {print $2 " KB total, " $4 " KB free"}'; if [ -r /etc/os-release ]; then . /etc/os-release; if [ -n "$ID" ] && [ -n "$VERSION_ID" ]; then printf 'PLATFORM\t%s:%s\n' "$ID" "$VERSION_ID"; fi; fi; if command -v dpkg-query >/dev/null 2>&1; then dpkg-query -W -f='PKG\t${Package}\t${Version}\n' || exit 1; elif command -v rpm >/dev/null 2>&1; then rpm -qa --qf 'PKG\t%{NAME}\t%{VERSION}-%{RELEASE}\n' || exit 1; else echo 'No supported package manager' >&2; exit 1; fi; printf 'INVENTORY_COMPLETE\ttrue\n' '''
+LINUX_COMMAND = r'''LC_ALL=C; printf 'HOST\t'; hostname; printf 'KERNEL\t'; uname -sr; printf 'CPU\t'; (grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- || uname -m); printf 'MEMORY_KB\t'; awk '/MemTotal/ {print $2}' /proc/meminfo; printf 'DISK\t'; df -Pk / | awk 'NR==2 {print $2 " KB total, " $4 " KB free"}'; if [ -r /etc/os-release ]; then . /etc/os-release; if [ -n "$ID" ] && [ -n "$VERSION_ID" ]; then printf 'PLATFORM\t%s:%s\n' "$ID" "$VERSION_ID"; fi; fi; if command -v dpkg-query >/dev/null 2>&1; then dpkg-query -W -f='${db:Status-Abbrev}\t${Package}\t${Version}\n' | awk -F '\t' '$1 ~ /^ii / {print "PKG\t" $2 "\t" $3}' || exit 1; elif command -v rpm >/dev/null 2>&1; then rpm -qa --qf 'PKG\t%{NAME}\t%{VERSION}-%{RELEASE}\n' || exit 1; else echo 'No supported package manager' >&2; exit 1; fi; printf 'INVENTORY_COMPLETE\ttrue\n' '''
 WINDOWS_COMMAND = r'''powershell -NoProfile -NonInteractive -Command "$o=Get-CimInstance Win32_OperatingSystem; $c=Get-CimInstance Win32_Processor | Select-Object -First 1; $d=Get-CimInstance Win32_LogicalDisk -Filter \"DeviceID='C:'\"; @{hostname=$env:COMPUTERNAME; os=$o.Caption; memory_bytes=$o.TotalVisibleMemorySize*1KB; cpu=$c.Name; disk_total_bytes=$d.Size; disk_free_bytes=$d.FreeSpace} | ConvertTo-Json -Compress"'''
 WINDOWS_SSH_SCRIPT = r'''$ErrorActionPreference='Stop'; $o=Get-CimInstance Win32_OperatingSystem; $c=Get-CimInstance Win32_Processor | Select-Object -First 1; $d=@(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | Select-Object DeviceID,Size,FreeSpace); $p=@(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object DisplayName | ForEach-Object { @{name=$_.DisplayName;version=$_.DisplayVersion;vendor=$_.Publisher} }); @{system=@{hostname=$env:COMPUTERNAME;os=$o.Caption;memory_bytes=[uint64]$o.TotalVisibleMemorySize*1024;cpu=$c.Name;disks=$d};packages=$p;note='Список ПО из реестра Windows'} | ConvertTo-Json -Depth 6 -Compress'''
 
@@ -110,6 +110,17 @@ def collect_ssh(host, username, password, os_type, host_fingerprint=None):
 
     if not username:
         raise ValueError('Укажите имя пользователя SSH')
+    if host_fingerprint:
+        transport = paramiko.Transport((host, 22))
+        try:
+            transport.start_client(timeout=8)
+            actual = ssh_host_fingerprint(transport.get_remote_server_key())
+            if actual != host_fingerprint:
+                raise ValueError(
+                    f'Ключ SSH-сервера не совпадает с закреплённым отпечатком: получен {actual}'
+                )
+        finally:
+            transport.close()
     client = paramiko.SSHClient()
     client.load_system_host_keys()
     client.set_missing_host_key_policy(
@@ -128,14 +139,6 @@ def collect_ssh(host, username, password, os_type, host_fingerprint=None):
             look_for_keys=not bool(password),
             allow_agent=not bool(password),
         )
-        if host_fingerprint:
-            actual = ssh_host_fingerprint(
-                client.get_transport().get_remote_server_key()
-            )
-            if actual != host_fingerprint:
-                raise ValueError(
-                    f'Ключ SSH-сервера не совпадает с закреплённым отпечатком: получен {actual}'
-                )
         command = (
             'powershell -NoProfile -NonInteractive -EncodedCommand '
             + base64.b64encode(WINDOWS_SSH_SCRIPT.encode('utf-16le')).decode('ascii')
@@ -143,9 +146,16 @@ def collect_ssh(host, username, password, os_type, host_fingerprint=None):
             else LINUX_COMMAND
         )
         _, out, err = client.exec_command(command, timeout=30)
+        out.channel.settimeout(30)
         output = out.read(1024 * 1024 + 1)
         if len(output) > 1024 * 1024:
             raise ValueError('Результат аудита превышает 1 МБ')
+        deadline = time.monotonic() + 30
+        while not out.channel.exit_status_ready():
+            if time.monotonic() >= deadline:
+                out.channel.close()
+                raise ValueError('Превышено время ожидания завершения команды аудита')
+            time.sleep(0.05)
         if out.channel.recv_exit_status() != 0:
             raise ValueError('Команда аудита завершилась с ошибкой')
         text = output.decode('utf-8', 'replace')

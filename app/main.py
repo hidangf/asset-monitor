@@ -94,6 +94,29 @@ app.mount("/static", StaticFiles(directory="app/static"), name="static")
 tpl = Jinja2Templates(directory="app/templates")
 
 
+def safe_http_url(value):
+    if not isinstance(value, str):
+        return None
+    parsed = urlsplit(value)
+    return value if parsed.scheme in ('http', 'https') and parsed.netloc else None
+
+
+def csv_cell(value):
+    value = '' if value is None else str(value)
+    return "'" + value if value.startswith(('=', '+', '-', '@')) else value
+
+
+class SafeCsvWriter:
+    def __init__(self, writer):
+        self.writer = writer
+
+    def writerow(self, row):
+        self.writer.writerow([csv_cell(value) for value in row])
+
+
+tpl.env.globals['safe_http_url'] = safe_http_url
+
+
 def clean_ssh_fingerprint(value):
     return value.strip() or None if isinstance(value, str) else None
 
@@ -241,6 +264,12 @@ def asset_detail(asset_id: int, request: Request, db: Session = Depends(get_db))
         .all()
     )
     systems = {a.id: present(a.details) for a in audits}
+    audit_details = {}
+    for audit in audits:
+        try:
+            audit_details[audit.id] = json.loads(audit.details)
+        except (TypeError, ValueError):
+            audit_details[audit.id] = {}
     errors = {}
     for audit in audits:
         if audit.status == 'failed':
@@ -298,6 +327,7 @@ def asset_detail(asset_id: int, request: Request, db: Session = Depends(get_db))
             .all(),
             'audits': audits,
             'systems': systems,
+            'audit_details': audit_details,
             'errors': errors,
             'latest_system': latest,
             'stale_software': stale_software,
@@ -923,7 +953,7 @@ def web_check(
 @app.get("/reports/findings.csv")
 def report(db: Session = Depends(get_db)):
     o = io.StringIO()
-    w = csv.writer(o)
+    w = SafeCsvWriter(csv.writer(o))
     w.writerow(
         [
             "asset",
@@ -997,7 +1027,7 @@ def report(db: Session = Depends(get_db)):
 @app.get("/reports/web-observations.csv")
 def web_report(db: Session = Depends(get_db)):
     o = io.StringIO()
-    w = csv.writer(o)
+    w = SafeCsvWriter(csv.writer(o))
     w.writerow(
         [
             "asset",
@@ -1101,7 +1131,7 @@ def analysis_report(db: Session = Depends(get_db)):
 @app.get("/reports/audit.csv")
 def audit_report(db: Session = Depends(get_db)):
     o = io.StringIO()
-    w = csv.writer(o)
+    w = SafeCsvWriter(csv.writer(o))
     w.writerow(["event_type", "details", "created_at"])
     for event in db.query(AuditEvent).order_by(
         AuditEvent.created_at.desc(), AuditEvent.id.desc()

@@ -14,7 +14,7 @@ from .audit import record
 
 
 def norm(v):
-    return re.sub(r"[^a-z0-9]", "", v.lower())
+    return re.sub(r"[\W_]", "", v.casefold(), flags=re.UNICODE)
 
 
 ALIASES = {
@@ -68,6 +68,11 @@ def product_key(v):
     return ALIASES.get(n, n)
 
 
+def same_product(left, right):
+    left, right = product_key(left), product_key(right)
+    return bool(left and right and left == right)
+
+
 def key(v):
     return (
         tuple(map(int, v.split(".")))
@@ -99,8 +104,11 @@ def compare(a, b):
 
 
 def check(s, v):
-    if vendor_key(s.vendor) != vendor_key(v.vendor) or norm(s.product) != norm(
-        v.product
+    if (
+        not vendor_key(s.vendor)
+        or not vendor_key(v.vendor)
+        or vendor_key(s.vendor) != vendor_key(v.vendor)
+        or not same_product(s.product, v.product)
     ):
         return "not_affected", "Product identity does not match", ""
     if not s.version:
@@ -148,32 +156,35 @@ def analyze(db, asset_id=None):
         software = software.filter_by(asset_id=asset_id)
     all_rules = db.query(CpeRule).all()
     assessments = db.query(SupplierAssessment).all()
-    latest_runs = {}
+    latest_snapshots = {}
     for s in software:
         if s.source in ('ssh', 'wmi', 'verified-import'):
             k = (s.asset_id, s.source)
-            if k not in latest_runs:
-                latest_runs[k] = (
+            if k not in latest_snapshots:
+                runs = (
                     db.query(AuditRun)
                     .filter_by(asset_id=s.asset_id, method=s.source, status='success')
                     .order_by(AuditRun.created_at.desc(), AuditRun.id.desc())
-                    .first()
+                    .all()
                 )
-            latest = latest_runs[k]
-            if latest:
-                try:
-                    is_snapshot = (
-                        json.loads(latest.details).get('inventory_snapshot') is True
-                    )
-                except (ValueError, TypeError, AttributeError):
-                    is_snapshot = False
-                if is_snapshot and not db.get(AuditSoftware, (latest.id, s.id)):
+                latest_snapshots[k] = None
+                for run in runs:
+                    try:
+                        is_snapshot = json.loads(run.details).get('inventory_snapshot') is True
+                    except (TypeError, ValueError, AttributeError):
+                        is_snapshot = False
+                    if is_snapshot:
+                        latest_snapshots[k] = run
+                        break
+            latest = latest_snapshots[k]
+            if latest and not db.get(AuditSoftware, (latest.id, s.id)):
+                if s.observed_at <= latest.created_at:
                     continue
         normalized_vendor, normalized_product, identity_source = normalized_identity(s)
         rules = [
             r
             for r in all_rules
-            if product_key(r.product) == product_key(normalized_product)
+            if same_product(r.product, normalized_product)
             and (
                 vendor_key(r.vendor) == vendor_key(normalized_vendor)
                 or (s.vendor.lower() in ('unknown', '') and not identity_source)
@@ -184,7 +195,7 @@ def analyze(db, asset_id=None):
             v
             for v in db.query(Vulnerability)
             if v.cve_id not in imported_ids
-            and product_key(v.product) == product_key(normalized_product)
+            and same_product(v.product, normalized_product)
             and (
                 vendor_key(v.vendor) == vendor_key(normalized_vendor)
                 or (s.vendor.lower() in ('unknown', '') and not identity_source)
@@ -209,10 +220,25 @@ def analyze(db, asset_id=None):
             for a in assessment_candidates
             if a.cve_id not in imported_ids
         )
+        seen_cve_ids = set()
         for rule in rules:
             bounds = None
             v = db.get(Vulnerability, rule.cve_id)
-            exact_assessment = next((a for a in assessment_rules if a.cve_id == v.cve_id), None)
+            if not v or v.cve_id in seen_cve_ids:
+                continue
+            seen_cve_ids.add(v.cve_id)
+            exact_assessments = [
+                a for a in assessment_rules if a.cve_id == v.cve_id
+            ]
+            assessment_conflict = len({
+                (a.status, a.rationale, a.source, a.source_url)
+                for a in exact_assessments
+            }) > 1
+            exact_assessment = (
+                exact_assessments[0]
+                if exact_assessments and not assessment_conflict
+                else None
+            )
             assessment_context_mismatch = next(
                 (a for a in assessment_candidates if a.cve_id == v.cve_id), None
             )
@@ -252,6 +278,10 @@ def analyze(db, asset_id=None):
                 status = 'insufficient_data'
                 why = 'Вывод поставщика относится к пакету с другим или неизвестным происхождением'
                 missing = 'подтверждённое происхождение пакета'
+            if assessment_conflict:
+                status = 'insufficient_data'
+                why = 'Есть противоречащие выводы поставщика для одного контекста пакета'
+                missing = 'единый подтверждённый вывод поставщика'
             if (
                 not exact_assessment
                 and isinstance(rule, Vulnerability)
@@ -265,6 +295,12 @@ def analyze(db, asset_id=None):
                     'границы версий в источнике',
                 )
             if isinstance(rule, CpeRule) and not exact_assessment:
+                if rule.node_operator == 'NEGATED':
+                    status, why, missing = (
+                        'insufficient_data',
+                        'Правило NVD содержит неподдерживаемое отрицание условия',
+                        'ручная проверка отрицательного условия NVD',
+                    )
                 bounds = db.get(CpeBounds, rule.id)
                 if not bounds and status == 'confirmed':
                     status, why, missing = (
