@@ -137,7 +137,7 @@ def home(request: Request, db: Session = Depends(get_db)):
         page = "assets"
     return tpl.TemplateResponse(
         request,
-        "dashboard.html",
+        "dashboard_v2.html",
         {
             "assets": db.query(Asset).all(),
             "findings": findings,
