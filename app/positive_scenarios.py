@@ -3,6 +3,7 @@ import hashlib
 from datetime import datetime, timezone
 import os
 import platform
+import subprocess
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
@@ -10,6 +11,19 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 DATA = Path('data/positive_scenarios.json')
+
+
+def revision():
+    try:
+        return subprocess.run(
+            ['git', 'rev-parse', 'HEAD'],
+            cwd=DATA.parent.parent,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
 
 
 def run():
@@ -157,7 +171,7 @@ def run():
             'type': 'local HTTP integration with imported simulated inventory; no remote audit or package update',
             'executed_utc': datetime.now(timezone.utc).isoformat(),
             'fixture_sha256': hashlib.sha256(DATA.read_bytes()).hexdigest(),
-            'base_commit': '766beb7',
+            'base_commit': revision(),
             'python': platform.python_version(),
             'platform': platform.platform(),
             'results': results,
