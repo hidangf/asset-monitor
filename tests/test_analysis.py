@@ -849,6 +849,9 @@ class AnalysisTests(unittest.TestCase):
         evidence = self.db.get(Evidence, 'CVE-2026-9997')
         self.assertTrue(evidence.cvss_known)
         self.assertEqual(evidence.cvss_version, '2.0')
+        catalog = json.loads(catalog_export(self.db).body)
+        record = next(v for v in catalog['vulnerabilities'] if v['cve'] == 'CVE-2026-9997')
+        self.assertEqual(record['cvss_version'], '2.0')
         with self.assertRaisesRegex(ValueError, '0 to 10'):
             import_payload(payload('CVE-2026-9996', 11), self.db)
 

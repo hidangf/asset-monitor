@@ -10,9 +10,8 @@ from fastapi.responses import (
 )
 from fastapi.templating import Jinja2Templates
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
-from .db import Base, engine, get_db, SessionLocal
+from .db import get_db, SessionLocal, initialize_database
 from .models import (
     Asset,
     Finding,
@@ -45,56 +44,7 @@ from .system_view import present, os_family
 from .curated_catalog import seed
 
 app = FastAPI(title="Asset Monitor", version="2.1")
-Base.metadata.create_all(engine)
-if 'ssh_host_fingerprint' not in {
-    column['name'] for column in inspect(engine).get_columns('asset_connections')
-}:
-    with engine.begin() as connection:
-        connection.execute(
-            text(
-                'ALTER TABLE asset_connections ADD COLUMN ssh_host_fingerprint VARCHAR(64)'
-            )
-        )
-if 'decision_source' not in {
-    column['name'] for column in inspect(engine).get_columns('findings')
-}:
-    with engine.begin() as connection:
-        connection.execute(text('ALTER TABLE findings ADD COLUMN decision_source TEXT'))
-if 'decision_url' not in {
-    column['name'] for column in inspect(engine).get_columns('findings')
-}:
-    with engine.begin() as connection:
-        connection.execute(text('ALTER TABLE findings ADD COLUMN decision_url TEXT'))
-if 'cvss_version' not in {
-    column['name'] for column in inspect(engine).get_columns('vulnerability_evidence')
-}:
-    with engine.begin() as connection:
-        connection.execute(text('ALTER TABLE vulnerability_evidence ADD COLUMN cvss_version VARCHAR(8)'))
-if 'platform' not in {
-    column['name'] for column in inspect(engine).get_columns('assets')
-}:
-    with engine.begin() as connection:
-        connection.execute(
-            text("ALTER TABLE assets ADD COLUMN platform VARCHAR(80) NOT NULL DEFAULT 'unknown'")
-        )
-if 'platform' not in {
-    column['name'] for column in inspect(engine).get_columns('supplier_assessments')
-}:
-    with engine.begin() as connection:
-        connection.execute(text('ALTER TABLE supplier_assessments ADD COLUMN platform VARCHAR(80)'))
-if 'vendor' not in {
-    column['name'] for column in inspect(engine).get_columns('supplier_assessments')
-}:
-    with engine.begin() as connection:
-        connection.execute(text("ALTER TABLE supplier_assessments ADD COLUMN vendor VARCHAR(100) NOT NULL DEFAULT 'unknown'"))
-with engine.begin() as connection:
-    connection.execute(text('DROP INDEX IF EXISTS uq_supplier_assessment_context'))
-    connection.execute(
-        text(
-            'CREATE UNIQUE INDEX IF NOT EXISTS uq_supplier_assessment_context '
-            'ON supplier_assessments (cve_id, vendor, product, version, platform)'
-        )
-    )
+initialize_database()
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
 tpl = Jinja2Templates(directory="app/templates")
 
@@ -1201,6 +1151,7 @@ def catalog_export(db: Session = Depends(get_db)):
     records = []
     for v in db.query(Vulnerability).order_by(Vulnerability.cve_id):
         remediation = db.get(Remediation, v.cve_id)
+        evidence = db.get(Evidence, v.cve_id)
         rules = []
         for r in db.query(CpeRule).filter_by(cve_id=v.cve_id):
             b = db.get(CpeBounds, r.id)
@@ -1224,7 +1175,8 @@ def catalog_export(db: Session = Depends(get_db)):
                 'version_start': v.version_start,
                 'version_end': v.version_end,
                 'end_inclusive': v.end_inclusive,
-                'cvss': cvss_value(v, db.get(Evidence, v.cve_id)),
+                'cvss': cvss_value(v, evidence),
+                'cvss_version': evidence.cvss_version if evidence else None,
                 'description': v.description,
                 'snapshot': v.snapshot,
                 'recommendation': remediation.guidance if remediation else None,

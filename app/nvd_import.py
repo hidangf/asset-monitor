@@ -2,7 +2,7 @@
 
 import argparse, json
 from pathlib import Path
-from .db import Base, SessionLocal, engine
+from .db import SessionLocal, initialize_database
 from .models import (
     CpeRule,
     CpeBounds,
@@ -181,6 +181,6 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("file")
     a = p.parse_args()
-    Base.metadata.create_all(engine)
+    initialize_database()
     db = SessionLocal()
     print(f"Imported {import_file(a.file,db)} CPE rules")
