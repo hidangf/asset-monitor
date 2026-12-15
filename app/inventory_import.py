@@ -24,6 +24,8 @@ def parse_time(value, field):
 
 
 def validate(data):
+    if not isinstance(data, dict):
+        raise ValueError('inventory JSON must be an object')
     assets = data.get("assets")
     if not isinstance(assets, list):
         raise ValueError("assets must be a list")
@@ -163,10 +165,12 @@ def load_payload(data, db):
                 .one_or_none()
             )
             if existing:
-                existing.observed_at = (
+                imported_observed_at = (
                     parse_time(sw['observed_at'], 'software observed_at')
                     if 'observed_at' in sw else datetime.utcnow()
                 )
+                if imported_observed_at > existing.observed_at:
+                    existing.observed_at = imported_observed_at
                 existing.confidence = sw.get("confidence", "observed")
             else:
                 existing = Software(

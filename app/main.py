@@ -728,12 +728,36 @@ def printable_report(
         else []
     )
     audit_data = {}
+    latest_snapshots = {}
     for audit in audits:
         try:
             audit_data[audit.id] = json.loads(audit.details)
             audit_data[audit.id]['display_system'] = present(audit.details)
         except (TypeError, ValueError):
             audit_data[audit.id] = {}
+        if (
+            audit.status == 'success'
+            and audit.method in ('ssh', 'wmi', 'verified-import')
+            and audit.method not in latest_snapshots
+            and audit_data[audit.id].get('inventory_snapshot') is True
+        ):
+            latest_snapshots[audit.method] = (
+                {
+                    x.software_id
+                    for x in db.query(AuditSoftware).filter_by(audit_id=audit.id)
+                },
+                audit.created_at,
+            )
+    stale_software = {
+        s.id
+        for asset in assets
+        for s in asset.software
+        if (
+            s.source in latest_snapshots
+            and s.id not in latest_snapshots[s.source][0]
+            and s.observed_at <= latest_snapshots[s.source][1]
+        )
+    }
     return tpl.TemplateResponse(
         request,
         'print_report.html',
@@ -745,6 +769,7 @@ def printable_report(
             'queue_details': queue_details,
             'audits': audits,
             'audit_data': audit_data,
+            'stale_software': stale_software,
             'remediations': {x.cve_id: x for x in db.query(Remediation)},
         },
     )
@@ -900,9 +925,11 @@ async def upload_json(file: UploadFile):
 async def import_inventory(file: UploadFile = File(...), db: Session = Depends(get_db)):
     try:
         load_payload(await upload_json(file), db)
-    except ValueError as e:
+        analyze(db)
+    except (TypeError, ValueError) as e:
+        db.rollback()
         raise HTTPException(400, str(e))
-    return RedirectResponse("/", 303)
+    return RedirectResponse("/?page=analysis&done=1", 303)
 
 
 @app.post("/imports/evidence")
@@ -919,9 +946,11 @@ async def import_evidence(file: UploadFile = File(...), db: Session = Depends(ge
 async def import_nvd(file: UploadFile = File(...), db: Session = Depends(get_db)):
     try:
         import_payload(await upload_json(file), db)
+        analyze(db)
     except (KeyError, TypeError, ValueError) as e:
+        db.rollback()
         raise HTTPException(400, f"Invalid NVD JSON: {e}")
-    return RedirectResponse("/", 303)
+    return RedirectResponse("/?page=analysis&done=1", 303)
 
 
 @app.post("/imports/supplier-assessments")

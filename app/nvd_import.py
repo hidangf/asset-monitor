@@ -28,6 +28,8 @@ def matches(nodes, negated=False):
 
 
 def import_payload(data, db):
+    if not isinstance(data, dict):
+        raise ValueError('NVD JSON must be an object')
     count = 0
     for item in data.get("vulnerabilities", []):
         cve = item["cve"]
