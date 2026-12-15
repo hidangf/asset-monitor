@@ -1,0 +1,40 @@
+{
+  "description": "Обезличенный результат сквозных опытов на текущей версии. Не содержит адресов, учётных данных или полного списка ПО.",
+  "date": "2026-12-15",
+  "base_commit": "87561b1",
+  "windows_wmi": {
+    "status": "success",
+    "os": "Microsoft Windows Server 2022 Standard",
+    "software_count": 46,
+    "samples": [
+      {"product": "7-Zip 24.09 (x64)", "version": "24.09"},
+      {"product": "Cloudbase-Init 1.1.6", "version": "1.1.6.0"},
+      {"product": "MaxPatrol 10 Agent", "version": "28.2.250"}
+    ],
+    "failed_audit_then_recovery": true,
+    "recovered_software_count": 46
+  },
+  "linux_ssh": {
+    "status": "success",
+    "software_count": 440,
+    "real_cve_check": {
+      "cve": "CVE-2022-3602",
+      "package": "openssl",
+      "installed_version": "3.5.1-1",
+      "application_status": "not_affected",
+      "vendor_source": "https://security-tracker.debian.org/tracker/CVE-2022-3602"
+    },
+    "synthetic_update_cycle": {
+      "cve": "CVE-2099-0001",
+      "before_update": "insufficient_data",
+      "after_update": "not_affected",
+      "evidence_fixture": "data/e2e_evidence_fixture.json"
+    }
+  },
+  "reports": {
+    "asset_export_json": 200,
+    "findings_csv": 200,
+    "analysis_json": "asset-monitor-analysis-v2",
+    "printable_html": 200
+  }
+}
