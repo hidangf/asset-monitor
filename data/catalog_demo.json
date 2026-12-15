@@ -1,0 +1,15 @@
+{
+  "description": "Учебные наблюдения для проверки каталога. Не являются результатами сканирования или свидетельством установленного ПО.",
+  "assets": [{
+    "name": "Учебный актив - каталог CVE",
+    "ip_address": "192.0.2.44",
+    "os_type": "unknown",
+    "purpose": "synthetic catalog demonstration",
+    "criticality": 3,
+    "exposure": "internal",
+    "software": [
+      {"vendor": "haxx", "product": "curl", "version": "8.2.1", "source": "synthetic-demo"},
+      {"vendor": "apache", "product": "http_server", "version": "2.4.53", "source": "synthetic-demo"}
+    ]
+  }]
+}
