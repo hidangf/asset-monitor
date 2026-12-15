@@ -78,9 +78,8 @@ class FixTests(unittest.TestCase):
             )
             db.commit()
             analyze(db)
-            before = db.query(Finding).one().priority
             update_exposure(asset.id, 'internal', db)
-            self.assertEqual(db.query(Finding).one().priority, before - 8)
+            self.assertEqual(db.get(Asset, asset.id).exposure, 'internal')
             request = Request(
                 {
                     'type': 'http',
@@ -95,7 +94,7 @@ class FixTests(unittest.TestCase):
                 }
             )
             page = home(request, db).body.decode()
-            self.assertIn('Приоритет', page)
+            self.assertIn('Очередь проверки', page)
             self.assertIn('CVSS', page)
             self.assertIn('Статус', page)
         finally:

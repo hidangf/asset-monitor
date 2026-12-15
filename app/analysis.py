@@ -237,13 +237,6 @@ def analyze(db, asset_id=None):
                             'Версия отличается от указанной в каталоге',
                             '',
                         )
-            score = (
-                v.cvss * 7
-                + v.epss * 20
-                + (15 if v.kev else 0)
-                + s.asset.criticality * 3
-                + (8 if s.asset.exposure == "external" else 0)
-            )
             imp = {
                 "C": "конфиденциальности",
                 "I": "целостности",
@@ -268,10 +261,7 @@ def analyze(db, asset_id=None):
                     software_id=s.id,
                     cve_id=v.cve_id,
                     status=status,
-                    priority=max(
-                        1,
-                        min(100, round(score * (1 if status == "confirmed" else 0.45))),
-                    ),
+                    priority=0,
                     threat=f"Потенциальная угроза нарушения {imp} при эксплуатации {v.cve_id}.",
                     rationale=why
                     + f"; CPE rule: {getattr(rule, 'criteria', 'manual')}",

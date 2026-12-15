@@ -3,7 +3,14 @@
 import argparse, json
 from pathlib import Path
 from .db import Base, SessionLocal, engine
-from .models import CpeRule, CpeBounds, CveConfiguration, Vulnerability, Remediation
+from .models import (
+    CpeRule,
+    CpeBounds,
+    CveConfiguration,
+    Vulnerability,
+    Remediation,
+    Evidence,
+)
 from .audit import record
 
 
@@ -40,6 +47,12 @@ def import_payload(data, db):
             ),
             0.0,
         )
+        has_cvss = any(
+            metrics.get(x) for x in ("cvssMetricV40", "cvssMetricV31", "cvssMetricV30")
+        )
+        evidence = db.get(Evidence, cve["id"]) or Evidence(cve_id=cve["id"])
+        evidence.cvss_known = has_cvss
+        db.add(evidence)
         vendor, product = valid[0][2]
         db.merge(
             Vulnerability(

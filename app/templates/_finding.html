@@ -1,0 +1,6 @@
+{% set d = queue_details[f.id] %}
+<p><b>{{ f.cve_id }}</b> · {{ f.asset.name }} · {{ f.software.product }} {{ f.software.version or '?' }}{% if 'synthetic' in f.vulnerability.snapshot %} · учебная запись{% endif %}<br>
+<b>Применимость:</b> {{ d.status_label }}<br>
+<b>Основание:</b> {{ f.rationale }}{% if f.missing_data %} · уточнить: {{ f.missing_data }}{% endif %}<br>
+<b>Очередь:</b> KEV: {% if d.kev is sameas true %}есть в проверенном снимке{% elif d.kev is sameas false %}отсутствует в проверенном снимке{% else %}нет данных{% endif %}{% if d.kev_date %} ({{ d.kev_date }}, {{ d.kev_source }}){% endif %}; доступность: {% if d.exposure == 'external' %}внешняя{% elif d.exposure == 'internal' %}внутренняя{% else %}неизвестна{% endif %}; критичность: {{ d.criticality }}; CVSS: {{ d.cvss if d.cvss is not none else 'нет данных' }}; EPSS: {{ d.epss if d.epss is not none else 'нет данных' }}{% if d.epss_date %} ({{ d.epss_date }}, {{ d.epss_source }}{% if not d.epss_comparable %}; не участвует в сравнении{% endif %}){% endif %}.<br>
+<b>Действие:</b> {{ d.action }}</p>

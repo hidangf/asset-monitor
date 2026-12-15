@@ -28,8 +28,11 @@ from .models import (
     CpeRule,
     CpeBounds,
     CveConfiguration,
+    Evidence,
 )
 from .analysis import analyze
+from .queue import ordered, cvss_value
+from .evidence_import import import_snapshot
 from .web_safe import check
 from .inventory_import import load_payload
 from .nvd_import import import_payload
@@ -100,7 +103,7 @@ def load_catalog():
 
 @app.get("/", response_class=HTMLResponse)
 def home(request: Request, db: Session = Depends(get_db)):
-    findings = db.query(Finding).order_by(Finding.priority.desc()).all()
+    findings, queue_details = ordered(db, include_negative=True)
     summary = {
         "assets": db.query(Asset).count(),
         "software": db.query(Software).count(),
@@ -118,11 +121,12 @@ def home(request: Request, db: Session = Depends(get_db)):
         {
             "assets": db.query(Asset).all(),
             "findings": findings,
+            "queue_details": queue_details,
             "web_observations": db.query(WebObservation)
             .order_by(WebObservation.observed_at.desc())
             .all(),
             "summary": summary,
-            "top_findings": findings[:5],
+            "top_findings": [f for f in findings if f.status != "not_affected"][:5],
             "page": page,
             "remediations": {x.cve_id: x for x in db.query(Remediation)},
             "done": request.query_params.get('done'),
@@ -144,7 +148,7 @@ def asset_create(
     purpose: str = Form(''),
     os_type: str = Form('unknown'),
     criticality: int = Form(3),
-    exposure: str = Form('internal'),
+    exposure: str = Form('unknown'),
     connection_type: str = Form('web'),
     username: str = Form(''),
     password: str = Form(''),
@@ -155,7 +159,7 @@ def asset_create(
         not name.strip()
         or not address.strip()
         or not 1 <= criticality <= 5
-        or exposure not in ('internal', 'external')
+        or exposure not in ('internal', 'external', 'unknown')
         or connection_type not in ('ssh', 'wmi', 'rdp', 'web')
     ):
         raise HTTPException(400, 'Проверьте поля актива')
@@ -241,6 +245,7 @@ def asset_detail(asset_id: int, request: Request, db: Session = Depends(get_db))
         for s in asset.software
         if s.source in latest_snapshots and s.id not in latest_snapshots[s.source]
     }
+    asset_findings, queue_details = ordered(db, asset_id, include_negative=True)
     return tpl.TemplateResponse(
         request,
         'asset_detail.html',
@@ -248,9 +253,8 @@ def asset_detail(asset_id: int, request: Request, db: Session = Depends(get_db))
             'page': 'assets',
             'asset': asset,
             'connection': db.get(AssetConnection, asset_id),
-            'findings': db.query(Finding)
-            .filter(Finding.asset_id == asset_id, Finding.status != 'not_affected')
-            .all(),
+            'findings': asset_findings,
+            'queue_details': queue_details,
             'observations': db.query(WebObservation)
             .filter_by(asset_id=asset_id)
             .order_by(WebObservation.observed_at.desc())
@@ -327,10 +331,24 @@ def update_exposure(
     asset = db.get(Asset, asset_id)
     if not asset:
         raise HTTPException(404, 'Актив не найден')
-    if exposure not in ('internal', 'external'):
+    if exposure not in ('internal', 'external', 'unknown'):
         raise HTTPException(400, 'Неизвестный тип доступности')
     asset.exposure = exposure
     analyze(db, asset_id)
+    return RedirectResponse(f'/assets/{asset_id}', 303)
+
+
+@app.post('/assets/{asset_id}/criticality')
+def update_criticality(
+    asset_id: int, criticality: int = Form(...), db: Session = Depends(get_db)
+):
+    asset = db.get(Asset, asset_id)
+    if not asset:
+        raise HTTPException(404, 'Актив не найден')
+    if not 1 <= criticality <= 5:
+        raise HTTPException(400, 'Критичность должна быть от 1 до 5')
+    asset.criticality = criticality
+    db.commit()
     return RedirectResponse(f'/assets/{asset_id}', 303)
 
 
@@ -616,7 +634,7 @@ def printable_report(
     )
     if report_type == 'asset' and not assets:
         raise HTTPException(404, 'Актив не найден')
-    findings = db.query(Finding).filter(Finding.status != 'not_affected').all()
+    findings, queue_details = ordered(db, include_negative=True)
     audits = (
         db.query(AuditRun).order_by(AuditRun.created_at.desc()).all()
         if report_type == 'asset'
@@ -637,6 +655,7 @@ def printable_report(
             'kind': report_type,
             'assets': assets,
             'findings': findings,
+            'queue_details': queue_details,
             'audits': audits,
             'audit_data': audit_data,
             'remediations': {x.cve_id: x for x in db.query(Remediation)},
@@ -651,7 +670,7 @@ def add_asset(
     os_type: str = Form("unknown"),
     purpose: str = Form("unspecified"),
     criticality: int = Form(3),
-    exposure: str = Form("internal"),
+    exposure: str = Form("unknown"),
     db: Session = Depends(get_db),
 ):
     try:
@@ -661,7 +680,7 @@ def add_asset(
     if (
         not name.strip()
         or not 1 <= criticality <= 5
-        or exposure not in ("internal", "external")
+        or exposure not in ("internal", "external", "unknown")
     ):
         raise HTTPException(400, "Asset fields are invalid")
     asset = db.query(Asset).filter_by(ip_address=ip_address).one_or_none()
@@ -765,6 +784,9 @@ def add_cve(
             snapshot="local-manual",
         )
     )
+    evidence = db.get(Evidence, cve_id.upper()) or Evidence(cve_id=cve_id.upper())
+    evidence.cvss_known = True
+    db.add(evidence)
     db.commit()
     return RedirectResponse("/", 303)
 
@@ -794,6 +816,16 @@ async def import_inventory(file: UploadFile = File(...), db: Session = Depends(g
     except ValueError as e:
         raise HTTPException(400, str(e))
     return RedirectResponse("/", 303)
+
+
+@app.post("/imports/evidence")
+async def import_evidence(file: UploadFile = File(...), db: Session = Depends(get_db)):
+    try:
+        import_snapshot(await upload_json(file), db)
+    except (ValueError, TypeError) as e:
+        db.rollback()
+        raise HTTPException(400, str(e))
+    return RedirectResponse("/?page=analysis", 303)
 
 
 @app.post("/imports/nvd")
@@ -841,23 +873,43 @@ def report(db: Session = Depends(get_db)):
             "software",
             "cve",
             "status",
-            "priority",
-            "threat",
+            "kev",
+            "kev_date",
+            "kev_source",
+            "exposure",
+            "criticality",
+            "cvss",
+            "epss",
+            "epss_date",
+            "epss_source",
+            "epss_comparable",
             "rationale",
             "missing_data",
+            "action",
         ]
     )
-    for f in db.query(Finding).order_by(Finding.priority.desc()):
+    findings, details = ordered(db, include_negative=True)
+    for f in findings:
+        d = details[f.id]
         w.writerow(
             [
                 f.asset.name,
                 f"{f.software.vendor}:{f.software.product}:{f.software.version or '?'}",
                 f.cve_id,
                 f.status,
-                f.priority,
-                f.threat,
+                d['kev'],
+                d['kev_date'],
+                d['kev_source'],
+                d['exposure'],
+                d['criticality'],
+                d['cvss'],
+                d['epss'],
+                d['epss_date'],
+                d['epss_source'],
+                d['epss_comparable'],
                 f.rationale,
                 f.missing_data,
+                d['action'],
             ]
         )
     return Response(
@@ -906,7 +958,9 @@ def web_report(db: Session = Depends(get_db)):
 @app.get("/reports/analysis.json")
 def analysis_report(db: Session = Depends(get_db)):
     records = []
-    for f in db.query(Finding).order_by(Finding.priority.desc(), Finding.id):
+    findings, details = ordered(db, include_negative=True)
+    for f in findings:
+        d = details[f.id]
         records.append(
             {
                 "asset": {
@@ -926,12 +980,18 @@ def analysis_report(db: Session = Depends(get_db)):
                 },
                 "cve": {
                     "id": f.cve_id,
-                    "cvss": f.vulnerability.cvss,
-                    "epss": f.vulnerability.epss,
+                    "cvss": d["cvss"],
+                    "epss": d["epss"],
+                    "epss_date": d["epss_date"],
+                    "epss_source": d["epss_source"],
+                    "epss_comparable": d["epss_comparable"],
+                    "kev": d["kev"],
+                    "kev_date": d["kev_date"],
+                    "kev_source": d["kev_source"],
                     "snapshot": f.vulnerability.snapshot,
                 },
                 "applicability": f.status,
-                "priority": f.priority,
+                "action": d["action"],
                 "threat": f.threat,
                 "rationale": f.rationale,
                 "missing_data": f.missing_data,
@@ -940,7 +1000,7 @@ def analysis_report(db: Session = Depends(get_db)):
         )
     return Response(
         json.dumps(
-            {"report_format": "asset-monitor-analysis-v1", "records": records},
+            {"report_format": "asset-monitor-analysis-v2", "records": records},
             ensure_ascii=False,
             indent=2,
         ),
@@ -993,7 +1053,7 @@ def catalog_export(db: Session = Depends(get_db)):
                 'version_start': v.version_start,
                 'version_end': v.version_end,
                 'end_inclusive': v.end_inclusive,
-                'cvss': v.cvss,
+                'cvss': cvss_value(v, db.get(Evidence, v.cve_id)),
                 'description': v.description,
                 'snapshot': v.snapshot,
                 'recommendation': remediation.guidance if remediation else None,

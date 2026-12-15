@@ -40,8 +40,8 @@ def validate(data):
         criticality = item.get("criticality", 3)
         if not isinstance(criticality, int) or not 1 <= criticality <= 5:
             raise ValueError("criticality must be an integer from 1 to 5")
-        if item.get("exposure", "internal") not in ("internal", "external"):
-            raise ValueError("exposure must be internal or external")
+        if item.get("exposure", "unknown") not in ("internal", "external", "unknown"):
+            raise ValueError("exposure must be internal, external or unknown")
         if not isinstance(item.get("software", []), list):
             raise ValueError("software must be a list")
         for sw in item.get("software", []):
@@ -83,7 +83,7 @@ def load_payload(data, db):
                 os_type=item.get("os_type", "unknown"),
                 purpose=item.get("purpose", "unspecified"),
                 criticality=int(item.get("criticality", 3)),
-                exposure=item.get("exposure", "internal"),
+                exposure=item.get("exposure", "unknown"),
             )
             db.add(asset)
             db.flush()
@@ -92,7 +92,7 @@ def load_payload(data, db):
             asset.os_type = item.get("os_type", "unknown")
             asset.purpose = item.get("purpose", "unspecified")
             asset.criticality = int(item.get("criticality", 3))
-            asset.exposure = item.get("exposure", "internal")
+            asset.exposure = item.get("exposure", "unknown")
         if item.get('connection_type') in ('ssh', 'wmi', 'rdp', 'web'):
             db.merge(
                 AssetConnection(

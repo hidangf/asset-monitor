@@ -112,7 +112,7 @@ class AnalysisTests(unittest.TestCase):
         analyze(self.db)
         got = {x.cve_id: x for x in self.db.query(Finding)}
         self.assertEqual(got["CVE-2026-0001"].status, "confirmed")
-        self.assertGreater(got["CVE-2026-0001"].priority, 70)
+        self.assertEqual(got["CVE-2026-0001"].status, "confirmed")
         self.assertEqual(got["CVE-2026-0002"].status, "insufficient_data")
 
     def test_fixed_nvd_snapshot_import(self):
@@ -178,7 +178,7 @@ class AnalysisTests(unittest.TestCase):
     def test_analysis_json_report(self):
         analyze(self.db)
         payload = json.loads(analysis_report(self.db).body)
-        self.assertEqual(payload["report_format"], "asset-monitor-analysis-v1")
+        self.assertEqual(payload["report_format"], "asset-monitor-analysis-v2")
         self.assertEqual(len(payload["records"]), 2)
         self.assertIn("rationale", payload["records"][0])
 

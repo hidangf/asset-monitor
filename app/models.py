@@ -22,7 +22,7 @@ class Asset(Base):
     os_type = Column(String(32), nullable=False, default="unknown")
     purpose = Column(String(120), nullable=False, default="unspecified")
     criticality = Column(Integer, nullable=False, default=3)
-    exposure = Column(String(16), nullable=False, default="internal")
+    exposure = Column(String(16), nullable=False, default="unknown")
     description = Column(Text)
     created_at = Column(DateTime, default=datetime.utcnow)
     software = relationship(
@@ -60,6 +60,18 @@ class Vulnerability(Base):
     snapshot = Column(String(64), nullable=False)
 
 
+class Evidence(Base):
+    __tablename__ = 'vulnerability_evidence'
+    cve_id = Column(String(20), ForeignKey('vulnerabilities.cve_id'), primary_key=True)
+    cvss_known = Column(Boolean, nullable=True)
+    kev = Column(Boolean, nullable=True)
+    kev_date = Column(String(10), nullable=True)
+    kev_source = Column(Text, nullable=True)
+    epss = Column(Float, nullable=True)
+    epss_date = Column(String(10), nullable=True)
+    epss_source = Column(Text, nullable=True)
+
+
 class CpeRule(Base):
     __tablename__ = "cpe_rules"
     id = Column(Integer, primary_key=True)
@@ -93,7 +105,7 @@ class Finding(Base):
     software_id = Column(Integer, ForeignKey("software.id"), nullable=False)
     cve_id = Column(String(20), ForeignKey("vulnerabilities.cve_id"), nullable=False)
     status = Column(String(24), nullable=False)
-    priority = Column(Integer, nullable=False)
+    priority = Column(Integer, nullable=False, default=0)
     threat = Column(Text, nullable=False)
     rationale = Column(Text, nullable=False)
     missing_data = Column(Text, nullable=False, default="")

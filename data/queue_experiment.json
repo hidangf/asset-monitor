@@ -1,0 +1,229 @@
+{
+  "description": "Синтетические данные для проверки очереди; не реальные CVE.",
+  "experiment1": [
+    {
+      "factor": "KEV",
+      "records": [
+        {
+          "name": "KEV",
+          "kev": true,
+          "exposure": "internal",
+          "criticality": 3,
+          "cvss": 5.0,
+          "epss": 0.1,
+          "status": "confirmed"
+        },
+        {
+          "name": "нет KEV",
+          "kev": false,
+          "exposure": "internal",
+          "criticality": 3,
+          "cvss": 5.0,
+          "epss": 0.1,
+          "status": "confirmed"
+        }
+      ],
+      "expected": [
+        "KEV",
+        "нет KEV"
+      ]
+    },
+    {
+      "factor": "доступность",
+      "records": [
+        {
+          "name": "внешний",
+          "kev": false,
+          "exposure": "external",
+          "criticality": 3,
+          "cvss": 5.0,
+          "epss": 0.1,
+          "status": "confirmed"
+        },
+        {
+          "name": "внутренний",
+          "kev": false,
+          "exposure": "internal",
+          "criticality": 3,
+          "cvss": 5.0,
+          "epss": 0.1,
+          "status": "confirmed"
+        }
+      ],
+      "expected": [
+        "внешний",
+        "внутренний"
+      ]
+    },
+    {
+      "factor": "критичность",
+      "records": [
+        {
+          "name": "критичность 5",
+          "kev": false,
+          "exposure": "internal",
+          "criticality": 5,
+          "cvss": 5.0,
+          "epss": 0.1,
+          "status": "confirmed"
+        },
+        {
+          "name": "критичность 2",
+          "kev": false,
+          "exposure": "internal",
+          "criticality": 2,
+          "cvss": 5.0,
+          "epss": 0.1,
+          "status": "confirmed"
+        }
+      ],
+      "expected": [
+        "критичность 5",
+        "критичность 2"
+      ]
+    },
+    {
+      "factor": "CVSS",
+      "records": [
+        {
+          "name": "CVSS 9",
+          "kev": false,
+          "exposure": "internal",
+          "criticality": 3,
+          "cvss": 9.0,
+          "epss": 0.1,
+          "status": "confirmed"
+        },
+        {
+          "name": "CVSS 4",
+          "kev": false,
+          "exposure": "internal",
+          "criticality": 3,
+          "cvss": 4.0,
+          "epss": 0.1,
+          "status": "confirmed"
+        }
+      ],
+      "expected": [
+        "CVSS 9",
+        "CVSS 4"
+      ]
+    },
+    {
+      "factor": "EPSS",
+      "records": [
+        {
+          "name": "EPSS 0.8",
+          "kev": false,
+          "exposure": "internal",
+          "criticality": 3,
+          "cvss": 5.0,
+          "epss": 0.8,
+          "status": "confirmed"
+        },
+        {
+          "name": "EPSS 0.1",
+          "kev": false,
+          "exposure": "internal",
+          "criticality": 3,
+          "cvss": 5.0,
+          "epss": 0.1,
+          "status": "confirmed"
+        }
+      ],
+      "expected": [
+        "EPSS 0.8",
+        "EPSS 0.1"
+      ]
+    }
+  ],
+  "experiment2": {
+    "records": [
+      {
+        "name": "KEV недостаточно данных",
+        "kev": true,
+        "exposure": "internal",
+        "criticality": 3,
+        "cvss": 5.0,
+        "epss": 0.1,
+        "status": "insufficient_data"
+      },
+      {
+        "name": "KEV отсутствует EPSS 0",
+        "kev": false,
+        "exposure": "internal",
+        "criticality": 3,
+        "cvss": 5.0,
+        "epss": 0.0,
+        "status": "confirmed"
+      },
+      {
+        "name": "KEV отсутствует EPSS неизвестен",
+        "kev": false,
+        "exposure": "internal",
+        "criticality": 3,
+        "cvss": 5.0,
+        "epss": null,
+        "status": "confirmed"
+      },
+      {
+        "name": "KEV неизвестен",
+        "kev": null,
+        "exposure": "internal",
+        "criticality": 3,
+        "cvss": 5.0,
+        "epss": 0.9,
+        "status": "confirmed"
+      },
+      {
+        "name": "отрицательный",
+        "kev": true,
+        "exposure": "internal",
+        "criticality": 3,
+        "cvss": 5.0,
+        "epss": 0.1,
+        "status": "not_affected"
+      }
+    ],
+    "expected": [
+      "KEV недостаточно данных",
+      "KEV отсутствует EPSS 0",
+      "KEV отсутствует EPSS неизвестен",
+      "KEV неизвестен"
+    ]
+  },
+  "experiment3": {
+    "records": [
+      {
+        "name": "A",
+        "kev": false,
+        "exposure": "internal",
+        "criticality": 5,
+        "cvss": 5.0,
+        "epss": 0.1,
+        "status": "confirmed"
+      },
+      {
+        "name": "B",
+        "kev": false,
+        "exposure": "internal",
+        "criticality": 3,
+        "cvss": 5.0,
+        "epss": 0.1,
+        "status": "confirmed"
+      }
+    ],
+    "expected_initial": [
+      "A",
+      "B"
+    ],
+    "expected_b_external": [
+      "B",
+      "A"
+    ],
+    "expected_both_external": [
+      "A",
+      "B"
+    ]
+  }
+}
