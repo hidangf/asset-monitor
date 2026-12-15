@@ -32,6 +32,8 @@ def matches(nodes, negated=False):
         for m in cpe_matches:
             if not isinstance(m, dict):
                 raise ValueError('NVD CPE match must be an object')
+            if not isinstance(m.get('criteria'), str):
+                raise ValueError('NVD CPE criteria must be a string')
             yield node.get("operator", "OR"), node_negated, m
         yield from matches(node.get("nodes", []), node_negated)
 

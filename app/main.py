@@ -723,7 +723,7 @@ def printable_report(
         raise HTTPException(404, 'Актив не найден')
     findings, queue_details = ordered(db, include_negative=True)
     audits = (
-        db.query(AuditRun).filter_by(asset_id=asset_id).order_by(AuditRun.created_at.desc()).all()
+        db.query(AuditRun).filter_by(asset_id=asset_id).order_by(AuditRun.created_at.desc(), AuditRun.id.desc()).all()
         if report_type == 'asset'
         else []
     )
