@@ -10,8 +10,10 @@ from .models import (
     Vulnerability,
     Remediation,
     Evidence,
+    Finding,
 )
 from .audit import record
+from .analysis import analyze
 
 
 def cpe_parts(criteria):
@@ -183,4 +185,6 @@ if __name__ == "__main__":
     a = p.parse_args()
     initialize_database()
     db = SessionLocal()
-    print(f"Imported {import_file(a.file,db)} CPE rules")
+    count = import_file(a.file, db)
+    analyze(db)
+    print(f"Imported {count} CPE rules; recalculated {db.query(Finding).count()} findings")

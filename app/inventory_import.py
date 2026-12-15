@@ -4,8 +4,9 @@ import argparse, ipaddress, json
 from datetime import datetime, timezone
 from pathlib import Path
 from .db import SessionLocal, initialize_database
-from .models import Asset, Software, AssetConnection, AssetSecret, AuditRun, AuditSoftware
+from .models import Asset, Software, AssetConnection, AssetSecret, AuditRun, AuditSoftware, Finding
 from .audit import record
+from .analysis import analyze
 
 REQUIRED_ASSET = {"name", "ip_address"}
 REQUIRED_SOFTWARE = {"vendor", "product", "source"}
@@ -230,4 +231,6 @@ if __name__ == "__main__":
     a = p.parse_args()
     initialize_database()
     db = SessionLocal()
-    print(f"Imported {load(a.file,db)} software observations")
+    count = load(a.file, db)
+    analyze(db)
+    print(f"Imported {count} software observations; recalculated {db.query(Finding).count()} findings")
