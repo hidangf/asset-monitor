@@ -220,13 +220,12 @@ def analyze(db, asset_id=None):
             for a in assessment_candidates
             if a.cve_id not in imported_ids
         )
-        seen_cve_ids = set()
+        findings_by_cve = {}
         for rule in rules:
             bounds = None
             v = db.get(Vulnerability, rule.cve_id)
-            if not v or v.cve_id in seen_cve_ids:
+            if not v:
                 continue
-            seen_cve_ids.add(v.cve_id)
             exact_assessments = [
                 a for a in assessment_rules if a.cve_id == v.cve_id
             ]
@@ -371,8 +370,7 @@ def analyze(db, asset_id=None):
                 range_details.append(f"точная версия {bounds.exact_version}")
             if range_details and not exact_assessment:
                 why += '; границы правила: ' + ', '.join(range_details)
-            db.add(
-                Finding(
+            finding = Finding(
                     asset_id=s.asset_id,
                     software_id=s.id,
                     cve_id=v.cve_id,
@@ -388,6 +386,11 @@ def analyze(db, asset_id=None):
                     decision_source=decision_source,
                     decision_url=decision_url,
                 )
-            )
+            previous = findings_by_cve.get(v.cve_id)
+            rank = {'not_affected': 0, 'insufficient_data': 1, 'confirmed': 2}
+            if previous is None or rank[finding.status] > rank[previous.status]:
+                findings_by_cve[v.cve_id] = finding
+        for finding in findings_by_cve.values():
+            db.add(finding)
     record(db, "analysis_run", findings=db.query(Finding).count())
     db.commit()

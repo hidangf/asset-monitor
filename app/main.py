@@ -296,12 +296,12 @@ def asset_detail(asset_id: int, request: Request, db: Session = Depends(get_db))
             or audit.method in seen_methods
         ):
             continue
-        seen_methods.add(audit.method)
         try:
             data = json.loads(audit.details)
         except (TypeError, ValueError):
             continue
         if data.get('inventory_snapshot') is True:
+            seen_methods.add(audit.method)
             latest_snapshots[audit.method] = {
                 x.software_id
                 for x in db.query(AuditSoftware).filter_by(audit_id=audit.id)
@@ -637,25 +637,29 @@ def asset_export(asset_id: int, db: Session = Depends(get_db)):
     software = list(a.software)
     snapshots = {}
     for method in ('ssh', 'wmi', 'verified-import'):
-        latest = (
+        runs = (
             db.query(AuditRun)
             .filter_by(asset_id=a.id, method=method, status='success')
             .order_by(AuditRun.created_at.desc(), AuditRun.id.desc())
-            .first()
+            .all()
         )
-        if latest:
+        latest = None
+        for run in runs:
             try:
-                valid = json.loads(latest.details).get('inventory_snapshot') is True
+                valid = json.loads(run.details).get('inventory_snapshot') is True
             except (ValueError, TypeError, AttributeError):
                 valid = False
             if valid:
-                current = {
-                    x.software_id
-                    for x in db.query(AuditSoftware).filter_by(audit_id=latest.id)
-                }
-                snapshots[method] = [
-                    i for i, s in enumerate(software) if s.id in current
-                ]
+                latest = run
+                break
+        if latest:
+            current = {
+                x.software_id
+                for x in db.query(AuditSoftware).filter_by(audit_id=latest.id)
+            }
+            snapshots[method] = [
+                i for i, s in enumerate(software) if s.id in current
+            ]
     payload = {
         'format': 'asset-monitor-v2',
         'assets': [

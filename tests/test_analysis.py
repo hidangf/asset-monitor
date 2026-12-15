@@ -675,7 +675,8 @@ class AnalysisTests(unittest.TestCase):
 
         client = Mock()
         out = Mock()
-        out.read.return_value = b'PKG\tcurl\t8.3.0\n'
+        out.channel.recv.side_effect = [b'PKG\tcurl\t8.3.0\n', b'']
+        out.channel.exit_status_ready.return_value = True
         out.channel.recv_exit_status.return_value = 0
         client.exec_command.return_value = (None, out, Mock())
         module = types.SimpleNamespace(
@@ -710,12 +711,13 @@ class AnalysisTests(unittest.TestCase):
         actual = Mock()
         actual.asbytes.return_value = b'other-host-key'
         client = Mock()
-        client.get_transport.return_value.get_remote_server_key.return_value = actual
-        transport = Mock()
-        transport.get_remote_server_key.return_value = actual
+        policy = {}
+        client.set_missing_host_key_policy.side_effect = lambda value: policy.setdefault('value', value)
+        client.connect.side_effect = lambda **kwargs: policy['value'].missing_host_key(
+            client, kwargs['hostname'], actual
+        )
         module = types.SimpleNamespace(
             SSHClient=Mock(return_value=client),
-            Transport=Mock(return_value=transport),
             RejectPolicy=Mock(),
             AutoAddPolicy=Mock(),
         )
@@ -725,7 +727,8 @@ class AnalysisTests(unittest.TestCase):
                     '192.0.2.1', 'user', '', 'linux', ssh_host_fingerprint(expected)
                 )
         client.exec_command.assert_not_called()
-        client.connect.assert_not_called()
+        client.connect.assert_called_once()
+        client.load_system_host_keys.assert_not_called()
 
     def test_supplier_import_recalculates_findings(self):
         file = Mock()

@@ -107,8 +107,14 @@ def load_payload(data, db):
                 db.add(connection)
             connection.connection_type = item['connection_type']
             connection.username = item.get('username')
-            if item.get('ssh_host_fingerprint'):
-                connection.ssh_host_fingerprint = item['ssh_host_fingerprint']
+            imported_fingerprint = item.get('ssh_host_fingerprint')
+            if imported_fingerprint and not connection.ssh_host_fingerprint:
+                connection.ssh_host_fingerprint = imported_fingerprint
+            elif (
+                imported_fingerprint
+                and connection.ssh_host_fingerprint != imported_fingerprint
+            ):
+                raise ValueError('imported SSH fingerprint conflicts with the pinned server key')
             if previous_type and (
                 previous_type != connection.connection_type
                 or previous_username != connection.username
