@@ -192,9 +192,11 @@ def analyze(db, asset_id=None):
         )
         assessment_rules = [
             a for a in assessments
-            if product_key(a.product) == product_key(s.product)
+            if a.product == s.product.strip().lower()
             and a.version == (s.version or '')
             and a.platform == s.asset.platform
+            and a.platform != 'unknown'
+            and s.asset.platform != 'unknown'
         ]
         imported_ids.update(r.cve_id for r in rules)
         rules.extend(
@@ -203,6 +205,7 @@ def analyze(db, asset_id=None):
             if a.cve_id not in imported_ids
         )
         for rule in rules:
+            bounds = None
             v = db.get(Vulnerability, rule.cve_id)
             exact_assessment = next((a for a in assessment_rules if a.cve_id == v.cve_id), None)
             # Rules carry the canonical spelling; matching was done above with

@@ -630,6 +630,7 @@ def asset_export(asset_id: int, db: Session = Depends(get_db)):
                 'os_type': a.os_type,
                 'criticality': a.criticality,
                 'exposure': a.exposure,
+                'platform': a.platform,
                 'connection_type': c.connection_type if c else 'web',
                 'username': c.username if c else None,
                 'software': [

@@ -96,7 +96,8 @@ def load_payload(data, db):
             asset.purpose = item.get("purpose", "unspecified")
             asset.criticality = int(item.get("criticality", 3))
             asset.exposure = item.get("exposure", "unknown")
-            asset.platform = item.get("platform", "unknown").strip().lower()
+            if 'platform' in item:
+                asset.platform = item['platform'].strip().lower()
         if item.get('connection_type') in ('ssh', 'wmi', 'rdp', 'web'):
             db.merge(
                 AssetConnection(

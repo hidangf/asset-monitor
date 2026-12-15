@@ -19,6 +19,8 @@ def validate(payload):
             raise ValueError("assessment status is invalid")
         if any(not isinstance(row[key], str) or not row[key].strip() for key in REQUIRED - {"status"}):
             raise ValueError("assessment text fields must be non-empty strings")
+        if row['platform'].strip().lower() == 'unknown':
+            raise ValueError('supplier assessment platform must be identified')
         if row.get("source_url") is not None and not isinstance(row["source_url"], str):
             raise ValueError("source_url must be a string")
     contexts = set()

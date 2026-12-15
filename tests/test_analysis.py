@@ -564,6 +564,7 @@ class AnalysisTests(unittest.TestCase):
 
     def test_export_import_preserves_latest_inventory(self):
         self.db.add(AssetConnection(asset_id=1, connection_type='wmi'))
+        self.db.get(Asset, 1).platform = 'debian:13'
         self.db.commit()
         old = {
             'system': {},
@@ -579,9 +580,15 @@ class AnalysisTests(unittest.TestCase):
             asset_analyze(1, password='', db=self.db)
             asset_analyze(1, password='', db=self.db)
         exported = json.loads(asset_export(1, self.db).body)
+        self.assertEqual(exported['assets'][0]['platform'], 'debian:13')
         delete_asset(1, self.db)
         load_payload(exported, self.db)
         a = self.db.query(Asset).filter_by(ip_address='192.0.2.10').one()
+        self.assertEqual(a.platform, 'debian:13')
+        legacy = json.loads(json.dumps(exported))
+        del legacy['assets'][0]['platform']
+        load_payload(legacy, self.db)
+        self.assertEqual(a.platform, 'debian:13')
         analyze(self.db, a.id)
         self.assertEqual(
             self.db.query(Finding)
