@@ -24,7 +24,7 @@ from app.nvd_import import import_file, import_payload
 from app.web_safe import origin
 from app.inventory_import import load_payload
 from app.secrets_store import encrypt, decrypt
-from app.analysis import compare, upstream_fixed
+from app.analysis import compare
 from app.collect import (
     collect_wmi,
     collect_ssh,
@@ -140,7 +140,7 @@ class AnalysisTests(unittest.TestCase):
         analyze(self.db)
         f = self.db.query(Finding).filter_by(cve_id="CVE-2026-0001").one()
         self.assertEqual(f.status, "insufficient_data")
-        self.assertIn("associated component", f.missing_data)
+        self.assertIn("границ", f.missing_data)
 
     def test_http_origin_is_normalized(self):
         self.assertEqual(origin("https://Example.edu/path?q=1"), "https://example.edu")
@@ -249,10 +249,7 @@ class AnalysisTests(unittest.TestCase):
         self.assertEqual(compare('1.2', '1.2.0'), 0)
         self.assertEqual(compare('1.10', '1.2'), 1)
         self.assertIsNone(compare('1.2-rc1', '1.2'))
-        self.assertTrue(upstream_fixed('8.4.0-1', '8.4.0'))
-        self.assertFalse(upstream_fixed('8.4.0~rc1', '8.4.0'))
-        self.assertFalse(upstream_fixed('8.3.0-9', '8.4.0'))
-        self.assertFalse(upstream_fixed('1:8.4.0-1', '8.4.0'))
+        self.assertIsNone(compare('8.4.0-1', '8.4.0'))
 
     def test_wmi_reads_structured_result_without_password_on_command_line(self):
         result = Mock(
@@ -442,7 +439,7 @@ class AnalysisTests(unittest.TestCase):
         analyze(self.db)
         f = self.db.query(Finding).filter_by(cve_id='CVE-2023-38545').one()
         self.assertEqual(f.status, 'insufficient_data')
-        self.assertIn('версия', f.missing_data)
+        self.assertIn('производитель', f.missing_data)
 
     def test_asset_registry_has_batch_form(self):
         request = Request(
@@ -462,7 +459,7 @@ class AnalysisTests(unittest.TestCase):
         self.assertIn('action="/assets/batch-audit"', body)
         self.assertIn('name="asset_ids"', body)
 
-    def test_audit_upgrade_removes_curated_curl_candidate(self):
+    def test_audit_upgrade_requires_vendor_confirmation(self):
         seed(self.db)
         self.db.add(AssetConnection(asset_id=1, connection_type='ssh', username='test'))
         self.db.commit()
@@ -493,7 +490,7 @@ class AnalysisTests(unittest.TestCase):
                 self.db.query(Finding)
                 .filter_by(cve_id='CVE-2023-38545', status='insufficient_data')
                 .count(),
-                0,
+                1,
             )
         catalog = json.loads(catalog_export(self.db).body)
         record = next(
@@ -526,11 +523,11 @@ class AnalysisTests(unittest.TestCase):
         analyze(self.db)
         self.assertEqual(
             self.db.query(Finding).filter_by(cve_id='CVE-2024-38474').one().status,
-            'insufficient_data',
+            'confirmed',
         )
         self.assertEqual(
             self.db.query(Finding).filter_by(cve_id='CVE-2022-3602').one().status,
-            'not_affected',
+            'insufficient_data',
         )
 
     def test_imported_cpe_does_not_hide_unrelated_curated_cves(self):
@@ -733,7 +730,7 @@ class AnalysisTests(unittest.TestCase):
         analyze(self.db)
         self.assertEqual(
             self.db.query(Finding).filter_by(cve_id='CVE-2026-9876').one().status,
-            'insufficient_data',
+            'confirmed',
         )
 
 

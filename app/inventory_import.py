@@ -56,7 +56,7 @@ def validate(data):
             raise ValueError('inventory_snapshots must be an object')
         for method, indices in snapshots.items():
             if (
-                method not in ('ssh', 'wmi')
+                method not in ('ssh', 'wmi', 'verified-import')
                 or not isinstance(indices, list)
                 or any(
                     type(i) is not int

@@ -66,17 +66,6 @@ def compare(a, b):
     return (a > b) - (a < b)
 
 
-def upstream_fixed(version, end):
-    """Only a clearly newer upstream component proves a numeric fix boundary was reached."""
-    if not version or not end:
-        return False
-    match = re.fullmatch(r'(\d+(?:\.\d+)+)([-+~])\d[^\s]*', version)
-    if not match:
-        return False
-    order = compare(match.group(1), end)
-    return order is not None and (order > 0 or order == 0 and match.group(2) != '~')
-
-
 def check(s, v):
     if vendor_key(s.vendor) != vendor_key(v.vendor) or norm(s.product) != norm(
         v.product
@@ -128,7 +117,7 @@ def analyze(db, asset_id=None):
     all_rules = db.query(CpeRule).all()
     latest_runs = {}
     for s in software:
-        if s.source in ('ssh', 'wmi'):
+        if s.source in ('ssh', 'wmi', 'verified-import'):
             k = (s.asset_id, s.source)
             if k not in latest_runs:
                 latest_runs[k] = (
@@ -169,40 +158,27 @@ def analyze(db, asset_id=None):
         )
         for rule in rules:
             v = db.get(Vulnerability, rule.cve_id)
-            if product_key(s.product) == product_key(rule.product) and (
-                s.vendor.lower() in ('unknown', '')
-                or norm(s.product) != norm(rule.product)
-            ):
-                status, why, missing = check(
-                    SimpleNamespace(
-                        vendor=rule.vendor, product=rule.product, version=s.version
-                    ),
-                    rule,
-                )
-                if status != 'not_affected':
-                    status, why, missing = (
-                        'insufficient_data',
-                        'Найден похожий пакет; проверьте продукт, производителя и версию',
-                        'идентификация продукта и версия',
-                    )
-            else:
-                status, why, missing = check(s, rule)
+            identity_unknown = s.vendor.lower() in ('unknown', '')
+            canonical = SimpleNamespace(
+                vendor=rule.vendor, product=rule.product, version=s.version
+            )
+            status, why, missing = check(canonical, rule)
+            if identity_unknown:
+                status = 'insufficient_data'
+                why = 'Найден кандидат по названию; производитель не подтверждён'
+                missing = 'производитель и идентификация продукта'
+                if not s.version or not key(s.version):
+                    missing += ', поддерживаемый формат версии'
             if (
                 isinstance(rule, Vulnerability)
-                and rule.snapshot == 'curated-2026-12'
-                and status == 'insufficient_data'
-                and upstream_fixed(s.version, rule.version_end)
+                and not rule.version_start
+                and not rule.version_end
+                and status == 'confirmed'
             ):
                 status, why, missing = (
-                    'not_affected',
-                    'Версия пакета достигла исправленной верхней границы',
-                    '',
-                )
-            if getattr(rule, "node_operator", "OR") == "AND" and status == "confirmed":
-                status, why, missing = (
-                    "insufficient_data",
-                    "A composite CPE AND condition requires evidence for associated components",
-                    "associated component or configuration",
+                    'insufficient_data',
+                    'В записи каталога не заданы границы версий',
+                    'границы версий в источнике',
                 )
             if isinstance(rule, CpeRule):
                 bounds = db.get(CpeBounds, rule.id)
@@ -243,18 +219,36 @@ def analyze(db, asset_id=None):
                 "A": "доступности",
                 "CIA": "конфиденциальности, целостности и доступности",
             }.get(v.impact, "безопасности")
-            if v.snapshot == 'curated-2026-12' and status == 'confirmed':
-                status, why, missing = (
-                    'insufficient_data',
-                    'Версия в затронутом диапазоне; условия эксплуатации не проверены',
-                    'конфигурация и наличие исправлений поставщика',
+            if status == 'confirmed':
+                why = (
+                    f'Совпали производитель {s.vendor}, продукт {s.product} '
+                    f'и версия {s.version} с проверенным правилом каталога'
                 )
-            if isinstance(rule, CpeRule) and status == 'confirmed':
-                status, why, missing = (
-                    'insufficient_data',
-                    'Совпадение продукта и версии найдено; дополнительные условия каталога не проверены',
-                    'условия применимости',
+                if isinstance(rule, CpeRule):
+                    missing = (
+                        'Дополнительные условия NVD и конфигурацию необходимо проверить'
+                    )
+                elif v.snapshot == 'curated-2026-12':
+                    missing = (
+                        v.conditions
+                        or 'Конфигурацию и исправления поставщика необходимо проверить'
+                    )
+            range_details = []
+            if rule.version_start:
+                exclusive = (
+                    isinstance(rule, CpeRule) and bounds and bounds.start_exclusive
                 )
+                range_details.append(
+                    f"от {rule.version_start} {'исключительно' if exclusive else 'включительно'}"
+                )
+            if rule.version_end:
+                range_details.append(
+                    f"до {rule.version_end} {'включительно' if rule.end_inclusive else 'исключительно'}"
+                )
+            if isinstance(rule, CpeRule) and bounds and bounds.exact_version:
+                range_details.append(f"точная версия {bounds.exact_version}")
+            if range_details:
+                why += '; границы правила: ' + ', '.join(range_details)
             db.add(
                 Finding(
                     asset_id=s.asset_id,
@@ -264,7 +258,7 @@ def analyze(db, asset_id=None):
                     priority=0,
                     threat=f"Потенциальная угроза нарушения {imp} при эксплуатации {v.cve_id}.",
                     rationale=why
-                    + f"; CPE rule: {getattr(rule, 'criteria', 'manual')}",
+                    + f"; правило: {getattr(rule, 'criteria', 'запись каталога')}",
                     missing_data=missing,
                 )
             )

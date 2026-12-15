@@ -122,7 +122,7 @@ RECORDS = [
         7.5,
         'Обход путей в Apache HTTP Server 2.4.49 при определённой конфигурации.',
         'Обновить Apache HTTP Server до поддерживаемой исправленной версии; проверить ограничения доступа к каталогам.',
-        'https://httpd.apache.org/security/vulnerabilities_24',
+        'https://httpd.apache.org/security/vulnerabilities_24.html#CVE-2021-41773',
     ),
     (
         'CVE-2021-42013',
@@ -133,7 +133,7 @@ RECORDS = [
         9.8,
         'Обход путей и возможное выполнение кода в Apache HTTP Server 2.4.49–2.4.50 при определённой конфигурации.',
         'Обновить Apache HTTP Server как минимум до 2.4.51 или до актуальной исправленной версии.',
-        'https://httpd.apache.org/security/vulnerabilities_24',
+        'https://httpd.apache.org/security/vulnerabilities_24.html#CVE-2021-41773',
     ),
     (
         'CVE-2022-22965',
@@ -158,6 +158,13 @@ RECORDS = [
         'https://nvd.nist.gov/vuln/detail/CVE-2021-44228',
     ),
 ]
+
+
+CONDITIONS = {
+    'CVE-2023-38545': 'Проверить использование SOCKS5 с разрешением имени прокси, конфигурацию и исправления поставщика пакета; перенос исправления в старую версию не определяется.',
+    'CVE-2021-41773': 'Проверить настройки Alias, ограничения доступа к файлам и, для возможного выполнения кода, использование CGI; проверить исправления поставщика.',
+    'CVE-2021-42013': 'Проверить настройки Alias, ограничения доступа к файлам, CGI и исправления поставщика; исправление CVE-2021-41773 в 2.4.50 было неполным.',
+}
 
 
 def seed(db):
@@ -187,9 +194,27 @@ def seed(db):
                     impact='CIA',
                     description=description,
                     snapshot='curated-2026-12',
-                    conditions='Условия эксплуатации необходимо проверить',
+                    conditions=CONDITIONS.get(
+                        cve, 'Условия эксплуатации необходимо проверить'
+                    ),
                 )
             )
+        existing = db.get(Vulnerability, cve)
+        if (
+            existing
+            and existing.snapshot == 'curated-2026-12'
+            and existing.conditions == 'Условия эксплуатации необходимо проверить'
+            and cve in CONDITIONS
+        ):
+            existing.conditions = CONDITIONS[cve]
+        old_remediation = db.get(Remediation, cve)
+        if (
+            cve == 'CVE-2021-41773'
+            and old_remediation
+            and old_remediation.source
+            == 'https://httpd.apache.org/security/vulnerabilities_24'
+        ):
+            old_remediation.source = source
         if not db.get(Remediation, cve):
             db.add(Remediation(cve_id=cve, guidance=guidance, source=source))
     db.commit()

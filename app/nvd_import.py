@@ -63,7 +63,7 @@ def import_payload(data, db):
                 epss=0,
                 kev=False,
                 impact="CIA",
-                conditions="CPE rules retained separately",
+                conditions="Правила CPE сохранены отдельно; проверьте дополнительные условия конфигурации и исправления поставщика.",
                 description=(cve.get("descriptions") or [{"value": "No description"}])[
                     0
                 ]["value"],

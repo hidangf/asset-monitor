@@ -1,0 +1,10 @@
+{
+  "description": "Синтетические инвентаризационные снимки для проверки интерфейса. Записи CVE и ссылки реальные; версии и факты установки имитированы, удалённое сканирование не выполняется.",
+  "cases": [
+    {"id": "curl_before", "asset": "Curl-Lab", "address": "192.0.2.10", "vendor": "haxx", "product": "curl", "version": "8.3.0", "cve": "CVE-2023-38545", "expected": "confirmed"},
+    {"id": "curl_after", "asset": "Curl-Lab", "address": "192.0.2.10", "vendor": "haxx", "product": "curl", "version": "8.4.0", "cve": "CVE-2023-38545", "expected": "not_affected"},
+    {"id": "apache_condition", "asset": "Apache-Lab", "address": "192.0.2.11", "vendor": "apache", "product": "http_server", "version": "2.4.49", "cve": "CVE-2021-41773", "expected": "confirmed"},
+    {"id": "missing_vendor", "asset": "Missing-Lab", "address": "192.0.2.12", "vendor": "unknown", "product": "curl", "version": "8.3.0", "cve": "CVE-2023-38545", "expected": "insufficient_data"},
+    {"id": "confirmed_vendor", "asset": "Missing-Lab", "address": "192.0.2.12", "vendor": "haxx", "product": "curl", "version": "8.3.0", "cve": "CVE-2023-38545", "expected": "confirmed"}
+  ]
+}

@@ -226,7 +226,7 @@ def asset_detail(asset_id: int, request: Request, db: Session = Depends(get_db))
     for audit in audits:
         if (
             audit.status != 'success'
-            or audit.method not in ('ssh', 'wmi')
+            or audit.method not in ('ssh', 'wmi', 'verified-import')
             or audit.method in seen_methods
         ):
             continue
@@ -566,7 +566,7 @@ def asset_export(asset_id: int, db: Session = Depends(get_db)):
     c = db.get(AssetConnection, asset_id)
     software = list(a.software)
     snapshots = {}
-    for method in ('ssh', 'wmi'):
+    for method in ('ssh', 'wmi', 'verified-import'):
         latest = (
             db.query(AuditRun)
             .filter_by(asset_id=a.id, method=method, status='success')
@@ -885,6 +885,9 @@ def report(db: Session = Depends(get_db)):
             "epss_comparable",
             "rationale",
             "missing_data",
+            "conditions",
+            "source",
+            "remediation",
             "action",
         ]
     )
@@ -909,6 +912,17 @@ def report(db: Session = Depends(get_db)):
                 d['epss_comparable'],
                 f.rationale,
                 f.missing_data,
+                f.vulnerability.conditions,
+                (
+                    db.get(Remediation, f.cve_id).source
+                    if db.get(Remediation, f.cve_id)
+                    else None
+                ),
+                (
+                    db.get(Remediation, f.cve_id).guidance
+                    if db.get(Remediation, f.cve_id)
+                    else None
+                ),
                 d['action'],
             ]
         )
@@ -989,6 +1003,17 @@ def analysis_report(db: Session = Depends(get_db)):
                     "kev_date": d["kev_date"],
                     "kev_source": d["kev_source"],
                     "snapshot": f.vulnerability.snapshot,
+                    "conditions": f.vulnerability.conditions,
+                    "source": (
+                        db.get(Remediation, f.cve_id).source
+                        if db.get(Remediation, f.cve_id)
+                        else None
+                    ),
+                    "remediation": (
+                        db.get(Remediation, f.cve_id).guidance
+                        if db.get(Remediation, f.cve_id)
+                        else None
+                    ),
                 },
                 "applicability": f.status,
                 "action": d["action"],
