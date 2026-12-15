@@ -302,14 +302,21 @@ def asset_detail(asset_id: int, request: Request, db: Session = Depends(get_db))
             continue
         if data.get('inventory_snapshot') is True:
             seen_methods.add(audit.method)
-            latest_snapshots[audit.method] = {
-                x.software_id
-                for x in db.query(AuditSoftware).filter_by(audit_id=audit.id)
-            }
+            latest_snapshots[audit.method] = (
+                {
+                    x.software_id
+                    for x in db.query(AuditSoftware).filter_by(audit_id=audit.id)
+                },
+                audit.created_at,
+            )
     stale_software = {
         s.id
         for s in asset.software
-        if s.source in latest_snapshots and s.id not in latest_snapshots[s.source]
+        if (
+            s.source in latest_snapshots
+            and s.id not in latest_snapshots[s.source][0]
+            and s.observed_at <= latest_snapshots[s.source][1]
+        )
     }
     asset_findings, queue_details = ordered(db, asset_id, include_negative=True)
     return tpl.TemplateResponse(
@@ -636,6 +643,7 @@ def asset_export(asset_id: int, db: Session = Depends(get_db)):
     c = db.get(AssetConnection, asset_id)
     software = list(a.software)
     snapshots = {}
+    snapshot_times = {}
     for method in ('ssh', 'wmi', 'verified-import'):
         runs = (
             db.query(AuditRun)
@@ -660,6 +668,7 @@ def asset_export(asset_id: int, db: Session = Depends(get_db)):
             snapshots[method] = [
                 i for i, s in enumerate(software) if s.id in current
             ]
+            snapshot_times[method] = latest.created_at.isoformat()
     payload = {
         'format': 'asset-monitor-v2',
         'assets': [
@@ -680,10 +689,12 @@ def asset_export(asset_id: int, db: Session = Depends(get_db)):
                         'product': s.product,
                         'version': s.version,
                         'source': s.source,
+                        'observed_at': s.observed_at.isoformat(),
                     }
                     for s in software
                 ],
                 'inventory_snapshots': snapshots,
+                'inventory_snapshot_times': snapshot_times,
             }
         ],
     }

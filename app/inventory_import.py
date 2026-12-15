@@ -1,7 +1,7 @@
 """Import validated, locally prepared inventory data; no discovery is performed."""
 
 import argparse, ipaddress, json
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from .db import Base, SessionLocal, engine
 from .models import Asset, Software, AssetConnection, AssetSecret, AuditRun, AuditSoftware
@@ -9,6 +9,18 @@ from .audit import record
 
 REQUIRED_ASSET = {"name", "ip_address"}
 REQUIRED_SOFTWARE = {"vendor", "product", "source"}
+
+
+def parse_time(value, field):
+    if not isinstance(value, str):
+        raise ValueError(f'{field} must be an ISO timestamp')
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise ValueError(f'{field} must be an ISO timestamp') from exc
+    if parsed.tzinfo:
+        parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    return parsed
 
 
 def validate(data):
@@ -53,9 +65,18 @@ def validate(data):
                 isinstance(sw[x], str) and sw[x].strip() for x in REQUIRED_SOFTWARE
             ):
                 raise ValueError("software fields must be non-empty strings")
+            if 'observed_at' in sw:
+                parse_time(sw['observed_at'], 'software observed_at')
         snapshots = item.get('inventory_snapshots', {})
+        snapshot_times = item.get('inventory_snapshot_times', {})
         if not isinstance(snapshots, dict):
             raise ValueError('inventory_snapshots must be an object')
+        if not isinstance(snapshot_times, dict) or any(
+            method not in snapshots or method not in ('ssh', 'wmi', 'verified-import')
+            or parse_time(value, 'inventory snapshot time') is None
+            for method, value in snapshot_times.items()
+        ):
+            raise ValueError('invalid inventory snapshot times')
         for method, indices in snapshots.items():
             if (
                 method not in ('ssh', 'wmi', 'verified-import')
@@ -142,7 +163,10 @@ def load_payload(data, db):
                 .one_or_none()
             )
             if existing:
-                existing.observed_at = datetime.utcnow()
+                existing.observed_at = (
+                    parse_time(sw['observed_at'], 'software observed_at')
+                    if 'observed_at' in sw else datetime.utcnow()
+                )
                 existing.confidence = sw.get("confidence", "observed")
             else:
                 existing = Software(
@@ -155,6 +179,10 @@ def load_payload(data, db):
                 )
                 db.add(existing)
                 db.flush()
+                if 'observed_at' in sw:
+                    existing.observed_at = parse_time(
+                        sw['observed_at'], 'software observed_at'
+                    )
             imported.append(existing)
             count += 1
         for method, indices in item.get('inventory_snapshots', {}).items():
@@ -168,6 +196,14 @@ def load_payload(data, db):
                         'note': 'Снимок восстановлен из файла импорта',
                     },
                     ensure_ascii=False,
+                ),
+                created_at=(
+                    parse_time(
+                        item.get('inventory_snapshot_times', {}).get(method),
+                        'inventory snapshot time',
+                    )
+                    if method in item.get('inventory_snapshot_times', {})
+                    else datetime.utcnow()
                 ),
             )
             db.add(audit)
