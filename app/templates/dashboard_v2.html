@@ -12,6 +12,7 @@
 <section class="card"><h2>Отрицательные результаты</h2>{% for f in findings if f.status == 'not_affected' %}{% include '_finding.html' %}{% else %}<p>Нет отрицательных результатов.</p>{% endfor %}</section>
 {% elif page == 'imports' %}
 <div class="hero"><div><h1>Импорт данных</h1><p>Импорт выполняется атомарно: при ошибке данные файла не сохраняются.</p></div></div>
+{% if import_message %}<p class="notice">{{ import_message }}</p>{% endif %}{% if import_error %}<p class="notice">Импорт не выполнен: {{ import_error }}. Исправьте файл и повторите загрузку.</p>{% endif %}
 <section class="card"><h2>Инвентаризация</h2><p>Активы и наблюдения ПО.</p><form method="post" action="/imports/inventory" enctype="multipart/form-data"><input type="file" name="file" accept=".json" required><button>Загрузить JSON</button></form></section>
 <section class="card"><h2>Каталог NVD</h2><p>Загружено CVE: {{ summary.cves }}.</p><form method="post" action="/imports/nvd" enctype="multipart/form-data"><input type="file" name="file" accept=".json" required><button>Загрузить JSON</button></form></section>
 <section class="card"><h2>Снимок KEV и EPSS</h2><form method="post" action="/imports/evidence" enctype="multipart/form-data"><input type="file" name="file" accept=".json" required><button>Загрузить JSON</button></form></section>

@@ -738,7 +738,7 @@ class AnalysisTests(unittest.TestCase):
              patch('app.main.analyze') as recalculate:
             response = asyncio.run(import_supplier_assessment_file(file, self.db))
         recalculate.assert_called_once_with(self.db)
-        self.assertEqual(response.headers['location'], '/?page=analysis&done=1')
+        self.assertIn('/?page=imports&import_message=', response.headers['location'])
 
     def test_first_ssh_audit_pins_observed_server_key(self):
         self.db.add(AssetConnection(asset_id=1, connection_type='ssh', username='lab'))

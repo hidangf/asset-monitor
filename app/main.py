@@ -1,6 +1,6 @@
 import csv, io, ipaddress, json
 from datetime import datetime
-from urllib.parse import urlsplit
+from urllib.parse import quote_plus, urlsplit
 from fastapi import Depends, FastAPI, Form, Request, HTTPException, UploadFile, File
 from fastapi.responses import (
     HTMLResponse,
@@ -153,6 +153,8 @@ def home(request: Request, db: Session = Depends(get_db)):
             "batch_success": request.query_params.get('success', '0'),
             "batch_failed": request.query_params.get('failed', '0'),
             "notice": request.query_params.get('notice'),
+            "import_message": request.query_params.get('import_message'),
+            "import_error": request.query_params.get('import_error'),
             "latest_analysis": latest_analysis,
         },
     )
@@ -887,33 +889,34 @@ async def upload_json(file: UploadFile):
 @app.post("/imports/inventory")
 async def import_inventory(file: UploadFile = File(...), db: Session = Depends(get_db)):
     try:
-        load_payload(await upload_json(file), db, commit=False)
+        count = load_payload(await upload_json(file), db, commit=False)
         analyze(db)
-    except (TypeError, ValueError) as e:
+    except (HTTPException, TypeError, ValueError) as e:
         db.rollback()
-        raise HTTPException(400, str(e))
-    return RedirectResponse("/?page=analysis&done=1", 303)
+        return RedirectResponse(f'/?page=imports&import_error={quote_plus(str(e.detail if isinstance(e, HTTPException) else e))}', 303)
+    return RedirectResponse(f'/?page=imports&import_message={quote_plus(f"Инвентарь: обработано наблюдений ПО — {count}. Результаты анализа пересчитаны.")}', 303)
 
 
 @app.post("/imports/evidence")
 async def import_evidence(file: UploadFile = File(...), db: Session = Depends(get_db)):
     try:
         import_snapshot(await upload_json(file), db)
-    except (ValueError, TypeError) as e:
+    except (HTTPException, ValueError, TypeError) as e:
         db.rollback()
-        raise HTTPException(400, str(e))
-    return RedirectResponse("/?page=analysis", 303)
+        return RedirectResponse(f'/?page=imports&import_error={quote_plus(str(e.detail if isinstance(e, HTTPException) else e))}', 303)
+    return RedirectResponse('/?page=imports&import_message=Снимок+KEV%2FEPSS+загружен.+Результаты+пересчитаны.', 303)
 
 
 @app.post("/imports/nvd")
 async def import_nvd(file: UploadFile = File(...), db: Session = Depends(get_db)):
     try:
-        import_payload(await upload_json(file), db, commit=False)
+        count = import_payload(await upload_json(file), db, commit=False)
         analyze(db)
-    except (KeyError, TypeError, ValueError) as e:
+    except (HTTPException, KeyError, TypeError, ValueError) as e:
         db.rollback()
-        raise HTTPException(400, f"Invalid NVD JSON: {e}")
-    return RedirectResponse("/?page=analysis&done=1", 303)
+        message = e.detail if isinstance(e, HTTPException) else f'Некорректный NVD JSON: {e}'
+        return RedirectResponse(f'/?page=imports&import_error={quote_plus(str(message))}', 303)
+    return RedirectResponse(f'/?page=imports&import_message={quote_plus(f"NVD: импортировано правил CPE — {count}. Результаты анализа пересчитаны.")}', 303)
 
 
 @app.post("/imports/supplier-assessments")
@@ -925,10 +928,10 @@ async def import_supplier_assessment_file(
         analyze(db)
         record(db, 'supplier_assessment_import', assessments=count)
         db.commit()
-    except (TypeError, ValueError) as e:
+    except (HTTPException, TypeError, ValueError) as e:
         db.rollback()
-        raise HTTPException(400, str(e))
-    return RedirectResponse("/?page=analysis&done=1", 303)
+        return RedirectResponse(f'/?page=imports&import_error={quote_plus(str(e.detail if isinstance(e, HTTPException) else e))}', 303)
+    return RedirectResponse(f'/?page=imports&import_message={quote_plus(f"Выводы поставщика: обработано записей — {count}. Результаты анализа пересчитаны.")}', 303)
 
 
 @app.post("/web-check")
