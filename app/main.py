@@ -723,7 +723,7 @@ def printable_report(
         raise HTTPException(404, 'Актив не найден')
     findings, queue_details = ordered(db, include_negative=True)
     audits = (
-        db.query(AuditRun).order_by(AuditRun.created_at.desc()).all()
+        db.query(AuditRun).filter_by(asset_id=asset_id).order_by(AuditRun.created_at.desc()).all()
         if report_type == 'asset'
         else []
     )
@@ -924,7 +924,7 @@ async def upload_json(file: UploadFile):
 @app.post("/imports/inventory")
 async def import_inventory(file: UploadFile = File(...), db: Session = Depends(get_db)):
     try:
-        load_payload(await upload_json(file), db)
+        load_payload(await upload_json(file), db, commit=False)
         analyze(db)
     except (TypeError, ValueError) as e:
         db.rollback()
@@ -945,7 +945,7 @@ async def import_evidence(file: UploadFile = File(...), db: Session = Depends(ge
 @app.post("/imports/nvd")
 async def import_nvd(file: UploadFile = File(...), db: Session = Depends(get_db)):
     try:
-        import_payload(await upload_json(file), db)
+        import_payload(await upload_json(file), db, commit=False)
         analyze(db)
     except (KeyError, TypeError, ValueError) as e:
         db.rollback()

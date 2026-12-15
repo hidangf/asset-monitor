@@ -96,7 +96,7 @@ def validate(data):
     return assets
 
 
-def load_payload(data, db):
+def load_payload(data, db, commit=True):
     assets = validate(data)
     count = 0
     for item in assets:
@@ -215,7 +215,8 @@ def load_payload(data, db):
             for software_id in {imported[i].id for i in indices}:
                 db.add(AuditSoftware(audit_id=audit.id, software_id=software_id))
     record(db, "inventory_import", assets=len(assets), software_observations=count)
-    db.commit()
+    if commit:
+        db.commit()
     return count
 
 

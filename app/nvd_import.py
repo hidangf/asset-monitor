@@ -20,18 +20,32 @@ def cpe_parts(criteria):
 
 
 def matches(nodes, negated=False):
+    if not isinstance(nodes, list):
+        raise ValueError('NVD configurations must be a list')
     for node in nodes:
+        if not isinstance(node, dict):
+            raise ValueError('NVD configuration node must be an object')
         node_negated = negated or bool(node.get('negate'))
-        for m in node.get("cpeMatch", []):
+        cpe_matches = node.get('cpeMatch', [])
+        if not isinstance(cpe_matches, list):
+            raise ValueError('NVD cpeMatch must be a list')
+        for m in cpe_matches:
+            if not isinstance(m, dict):
+                raise ValueError('NVD CPE match must be an object')
             yield node.get("operator", "OR"), node_negated, m
         yield from matches(node.get("nodes", []), node_negated)
 
 
-def import_payload(data, db):
+def import_payload(data, db, commit=True):
     if not isinstance(data, dict):
         raise ValueError('NVD JSON must be an object')
     count = 0
-    for item in data.get("vulnerabilities", []):
+    vulnerabilities = data.get('vulnerabilities', [])
+    if not isinstance(vulnerabilities, list):
+        raise ValueError('NVD vulnerabilities must be a list')
+    for item in vulnerabilities:
+        if not isinstance(item, dict) or not isinstance(item.get('cve'), dict):
+            raise ValueError('NVD vulnerability must contain a CVE object')
         cve = item["cve"]
         raw = list(matches(cve.get("configurations", [])))
         valid = [
@@ -124,7 +138,8 @@ def import_payload(data, db):
         cpe_rules=count,
         snapshot=data.get("timestamp", "fixed-nvd-snapshot"),
     )
-    db.commit()
+    if commit:
+        db.commit()
     return count
 
 
