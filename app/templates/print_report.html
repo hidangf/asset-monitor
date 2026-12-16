@@ -3,17 +3,17 @@
 <a href="/?page=reports">← Отчёты</a>
 <h1>{% if kind == 'all' %}Отчёт по всем активам{% elif kind == 'critical' %}Наиболее серьёзные уязвимости{% else %}Отчёт по активу{% endif %}</h1>
 <section class="card">
-  <p><b>Сформирован:</b> {{ generated_at }}.</p>
+  <p><b>Сформирован:</b> {{ generated_at }} UTC.</p>
   <p><b>Охват:</b> активов — {{ report_summary.assets }}, наблюдений ПО — {{ report_summary.software }}, результатов анализа — {{ report_summary.findings }}.</p>
-  <p>{% if report_summary.latest_analysis %}<b>Последний анализ:</b> {{ report_summary.latest_analysis.created_at }}.{% else %}<b>Анализ ещё не запускался.</b>{% endif %} Результаты требуют проверки у поставщика и на конкретном активе.</p>
+  <p>{% if report_summary.latest_analysis %}<b>Последний анализ:</b> {{ report_summary.latest_analysis.created_at }} UTC.{% else %}<b>Анализ ещё не запускался.</b>{% endif %} Результаты требуют проверки у поставщика и на конкретном активе.</p>
 </section>
 {% for a in assets %}
 {% set status = inventory_statuses[a.id] %}
 <section class="card">
   <h2>{{ a.name }}</h2>
   <p>{{ a.ip_address }} · {{ a.os_type }} · {{ a.purpose }} · критичность актива {{ a.criticality }} / 5</p>
-  <p>{% if status.latest_inventory %}<b>Последняя успешная инвентаризация:</b> {{ status.latest_inventory.created_at }} · {{ status.latest_inventory.method|upper }}.{% else %}<b>Полного снимка инвентаризации нет.</b>{% endif %}</p>
-  <p>{% if status.latest_attempt %}<b>Последняя попытка:</b> {{ status.latest_attempt.created_at }} · {{ status.latest_attempt.method|upper }} · {{ 'ошибка' if status.latest_attempt.status == 'failed' else 'выполнена' }}.{% else %}<b>Проверок не было.</b>{% endif %}</p>
+  <p>{% if status.latest_inventory %}<b>{{ 'Снимок инвентаризации устарел' if status.state == 'stale' else 'Последняя успешная инвентаризация' }}:</b> {{ status.latest_inventory.created_at }} UTC · {{ status.latest_inventory.method|upper }}.{% else %}<b>Полного снимка инвентаризации нет.</b>{% endif %}</p>
+  <p>{% if status.latest_attempt %}<b>Последняя попытка:</b> {{ status.latest_attempt.created_at }} UTC · {{ status.latest_attempt.method|upper }} · {{ 'ошибка' if status.latest_attempt.status == 'failed' else 'выполнена' }}.{% else %}<b>Проверок не было.</b>{% endif %}</p>
   {% if kind == 'asset' %}
   <h3>Результаты аудита</h3>
   {% for audit in audits if audit.asset_id == a.id %}
@@ -26,6 +26,7 @@
   {% for f in findings if f.asset_id == a.id and (kind != 'critical' or (queue_details[f.id].cvss is not none and queue_details[f.id].cvss >= 7)) %}
   {% include '_finding.html' %}
   <p><b>Краткое основание:</b> {{ f.rationale }}</p>
+  <p><b>Данные приоритизации:</b> KEV — {% if queue_details[f.id].kev_date %}{{ queue_details[f.id].kev_date }} · {{ queue_details[f.id].kev_source }}{% else %}нет снимка{% endif %}; EPSS — {% if queue_details[f.id].epss_date %}{{ queue_details[f.id].epss_date }} · {{ queue_details[f.id].epss_source }}{% else %}нет снимка{% endif %}.</p>
   {% else %}<p>Подходящих записей нет.</p>{% endfor %}
 </section>
 {% endfor %}

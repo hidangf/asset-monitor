@@ -97,9 +97,15 @@ def validate(data):
     return assets
 
 
-def load_payload(data, db, commit=True):
+def load_payload(data, db, commit=True, return_summary=False):
     assets = validate(data)
     count = 0
+    summary = {
+        'assets_created': 0,
+        'assets_updated': 0,
+        'software_created': 0,
+        'software_updated': 0,
+    }
     for item in assets:
         asset = db.query(Asset).filter_by(ip_address=item["ip_address"]).one_or_none()
         if asset is None:
@@ -114,7 +120,9 @@ def load_payload(data, db, commit=True):
             )
             db.add(asset)
             db.flush()
+            summary['assets_created'] += 1
         else:
+            summary['assets_updated'] += 1
             asset.name = item["name"]
             asset.os_type = item.get("os_type", "unknown")
             asset.purpose = item.get("purpose", "unspecified")
@@ -166,6 +174,7 @@ def load_payload(data, db, commit=True):
                 .one_or_none()
             )
             if existing:
+                summary['software_updated'] += 1
                 imported_observed_at = (
                     parse_time(sw['observed_at'], 'software observed_at')
                     if 'observed_at' in sw else datetime.utcnow()
@@ -174,6 +183,7 @@ def load_payload(data, db, commit=True):
                     existing.observed_at = imported_observed_at
                 existing.confidence = sw.get("confidence", "observed")
             else:
+                summary['software_created'] += 1
                 existing = Software(
                     asset_id=asset.id,
                     vendor=vendor,
@@ -215,10 +225,11 @@ def load_payload(data, db, commit=True):
             db.flush()
             for software_id in {imported[i].id for i in indices}:
                 db.add(AuditSoftware(audit_id=audit.id, software_id=software_id))
-    record(db, "inventory_import", assets=len(assets), software_observations=count)
+    summary['software_observations'] = count
+    record(db, "inventory_import", assets=len(assets), **summary)
     if commit:
         db.commit()
-    return count
+    return summary if return_summary else count
 
 
 def load(path, db):

@@ -1,5 +1,5 @@
 import csv, io, ipaddress, json
-from datetime import datetime
+from datetime import datetime, timedelta
 from urllib.parse import quote_plus, urlsplit
 from fastapi import Depends, FastAPI, Form, Request, HTTPException, UploadFile, File
 from fastapi.responses import (
@@ -77,6 +77,7 @@ def clean_ssh_fingerprint(value):
 
 
 INVENTORY_METHODS = ('ssh', 'wmi', 'verified-import')
+INVENTORY_STALE_AFTER = timedelta(days=30)
 
 
 def audit_payload(audit):
@@ -99,7 +100,26 @@ def inventory_status(audits):
         ),
         None,
     )
-    return {'latest_attempt': latest_attempt, 'latest_inventory': latest_inventory}
+    state = 'missing'
+    if latest_inventory:
+        state = (
+            'stale'
+            if datetime.utcnow() - latest_inventory.created_at > INVENTORY_STALE_AFTER
+            else 'current'
+        )
+    return {
+        'latest_attempt': latest_attempt,
+        'latest_inventory': latest_inventory,
+        'state': state,
+    }
+
+
+def connection_issue(connection):
+    if not connection:
+        return 'Подключение не настроено: выберите способ проверки в карточке актива.'
+    if connection.connection_type == 'ssh' and not connection.username:
+        return 'Для SSH укажите имя пользователя в настройках подключения.'
+    return None
 
 
 def allowed_request(request):
@@ -178,7 +198,7 @@ def home(request: Request, db: Session = Depends(get_db)):
     }
     asset_query = request.query_params.get('q', '').strip()
     inventory_filter = request.query_params.get('inventory', 'all')
-    if inventory_filter not in ('all', 'ready', 'missing', 'failed'):
+    if inventory_filter not in ('all', 'ready', 'stale', 'missing', 'failed'):
         inventory_filter = 'all'
     if page == 'assets':
         needle = asset_query.casefold()
@@ -188,7 +208,15 @@ def home(request: Request, db: Session = Depends(get_db)):
                 if needle in asset.name.casefold() or needle in asset.ip_address.casefold()
             ]
         if inventory_filter == 'ready':
-            assets = [asset for asset in assets if inventory_statuses[asset.id]['latest_inventory']]
+            assets = [
+                asset for asset in assets
+                if inventory_statuses[asset.id]['state'] == 'current'
+            ]
+        elif inventory_filter == 'stale':
+            assets = [
+                asset for asset in assets
+                if inventory_statuses[asset.id]['state'] == 'stale'
+            ]
         elif inventory_filter == 'missing':
             assets = [asset for asset in assets if not inventory_statuses[asset.id]['latest_inventory']]
         elif inventory_filter == 'failed':
@@ -207,7 +235,14 @@ def home(request: Request, db: Session = Depends(get_db)):
             batch_ids.append(asset_id)
     assets_by_id = {asset.id: asset for asset in all_assets}
     batch_results = [
-        (assets_by_id[asset_id], inventory_statuses[asset_id]['latest_attempt'])
+        (
+            assets_by_id[asset_id],
+            inventory_statuses[asset_id]['latest_attempt'],
+            audit_payload(inventory_statuses[asset_id]['latest_attempt']).get('error')
+            if inventory_statuses[asset_id]['latest_attempt']
+            and inventory_statuses[asset_id]['latest_attempt'].status == 'failed'
+            else None,
+        )
         for asset_id in batch_ids
     ]
     return tpl.TemplateResponse(
@@ -243,7 +278,11 @@ def home(request: Request, db: Session = Depends(get_db)):
 
 @app.get('/assets/new')
 def asset_new(request: Request):
-    return tpl.TemplateResponse(request, 'asset_form.html', {'page': 'assets'})
+    return tpl.TemplateResponse(
+        request,
+        'asset_form.html',
+        {'page': 'assets', 'form_error': request.query_params.get('error')},
+    )
 
 
 @app.post('/assets/new')
@@ -267,12 +306,16 @@ def asset_create(
         or exposure not in ('internal', 'external', 'unknown')
         or connection_type not in ('ssh', 'wmi', 'rdp', 'web')
     ):
-        raise HTTPException(400, 'Проверьте поля актива')
+        return RedirectResponse('/assets/new?error=Проверьте+поля+актива', 303)
     if db.query(Asset).filter_by(ip_address=address.strip()).first():
-        raise HTTPException(400, 'Такой адрес уже существует')
+        return RedirectResponse(
+            '/assets/new?error=Актив+с+таким+адресом+уже+существует', 303
+        )
     fingerprint = clean_ssh_fingerprint(ssh_host_fingerprint)
     if fingerprint and (not fingerprint.startswith('SHA256:') or len(fingerprint) > 64):
-        raise HTTPException(400, 'Укажите SSH-отпечаток в формате SHA256:...')
+        return RedirectResponse(
+            '/assets/new?error=Укажите+SSH-отпечаток+в+формате+SHA256', 303
+        )
     a = Asset(
         name=name.strip(),
         ip_address=address.strip(),
@@ -372,6 +415,7 @@ def asset_detail(asset_id: int, request: Request, db: Session = Depends(get_db))
             'page': 'assets',
             'asset': asset,
             'connection': db.get(AssetConnection, asset_id),
+            'connection_issue': connection_issue(db.get(AssetConnection, asset_id)),
             'findings': asset_findings,
             'queue_details': queue_details,
             'observations': db.query(WebObservation)
@@ -522,7 +566,8 @@ def asset_analyze(
     if not asset:
         raise HTTPException(404, 'Актив не найден')
     conn = db.get(AssetConnection, asset_id)
-    if not conn:
+    issue = connection_issue(conn)
+    if issue:
         return RedirectResponse(f'/assets/{asset_id}?notice=connection_required', 303)
     result = None
     observed = []
@@ -654,14 +699,15 @@ def batch_audit(asset_ids: list[int] = Form([]), db: Session = Depends(get_db)):
     failed = 0
     for asset_id in ids:
         connection = db.get(AssetConnection, asset_id)
-        if not connection:
+        issue = connection_issue(connection)
+        if issue:
             db.add(
                 AuditRun(
                     asset_id=asset_id,
                     method='unknown',
                     status='failed',
                     details=json.dumps(
-                        {'error': 'Подключение не настроено: откройте карточку актива и выберите способ проверки.'},
+                        {'error': issue},
                         ensure_ascii=False,
                     ),
                 )
@@ -1016,12 +1062,19 @@ async def upload_json(file: UploadFile):
 @app.post("/imports/inventory")
 async def import_inventory(file: UploadFile = File(...), db: Session = Depends(get_db)):
     try:
-        count = load_payload(await upload_json(file), db, commit=False)
+        summary = load_payload(await upload_json(file), db, commit=False, return_summary=True)
         analyze(db)
     except (HTTPException, TypeError, ValueError) as e:
         db.rollback()
         return RedirectResponse(f'/?page=imports&import_error={quote_plus(str(e.detail if isinstance(e, HTTPException) else e))}', 303)
-    return RedirectResponse(f'/?page=imports&import_message={quote_plus(f"Инвентарь: обработано наблюдений ПО — {count}. Результаты анализа пересчитаны.")}', 303)
+    message = (
+        'Инвентарь: новых активов — {assets_created}, обновлено активов — '
+        '{assets_updated}; новых наблюдений ПО — {software_created}, обновлено — '
+        '{software_updated}. Результаты анализа пересчитаны.'
+    ).format(**summary)
+    return RedirectResponse(
+        f'/?page=imports&import_message={quote_plus(message)}', 303
+    )
 
 
 @app.post("/imports/evidence")
@@ -1037,13 +1090,19 @@ async def import_evidence(file: UploadFile = File(...), db: Session = Depends(ge
 @app.post("/imports/nvd")
 async def import_nvd(file: UploadFile = File(...), db: Session = Depends(get_db)):
     try:
-        count = import_payload(await upload_json(file), db, commit=False)
+        summary = import_payload(await upload_json(file), db, commit=False, return_summary=True)
         analyze(db)
     except (HTTPException, KeyError, TypeError, ValueError) as e:
         db.rollback()
         message = e.detail if isinstance(e, HTTPException) else f'Некорректный NVD JSON: {e}'
         return RedirectResponse(f'/?page=imports&import_error={quote_plus(str(message))}', 303)
-    return RedirectResponse(f'/?page=imports&import_message={quote_plus(f"NVD: импортировано правил CPE — {count}. Результаты анализа пересчитаны.")}', 303)
+    message = (
+        'NVD: новых CVE — {cves_created}, обновлено CVE — {cves_updated}, '
+        'правил CPE — {cpe_rules}. Результаты анализа пересчитаны.'
+    ).format(**summary)
+    return RedirectResponse(
+        f'/?page=imports&import_message={quote_plus(message)}', 303
+    )
 
 
 @app.post("/imports/supplier-assessments")

@@ -40,10 +40,11 @@ def matches(nodes, negated=False):
         yield from matches(node.get("nodes", []), node_negated)
 
 
-def import_payload(data, db, commit=True):
+def import_payload(data, db, commit=True, return_summary=False):
     if not isinstance(data, dict):
         raise ValueError('NVD JSON must be an object')
     count = 0
+    summary = {'cves_created': 0, 'cves_updated': 0, 'cpe_rules': 0}
     vulnerabilities = data.get('vulnerabilities', [])
     if not isinstance(vulnerabilities, list):
         raise ValueError('NVD vulnerabilities must be a list')
@@ -105,6 +106,10 @@ def import_payload(data, db, commit=True):
         evidence.cvss_version = selected_metric[1] if selected_metric else None
         db.add(evidence)
         vendor, product = valid[0][3]
+        if db.get(Vulnerability, cve['id']):
+            summary['cves_updated'] += 1
+        else:
+            summary['cves_created'] += 1
         db.merge(
             Vulnerability(
                 cve_id=cve["id"],
@@ -164,6 +169,7 @@ def import_payload(data, db, commit=True):
                 )
             )
             count += 1
+            summary['cpe_rules'] += 1
     record(
         db,
         "nvd_import",
@@ -172,7 +178,7 @@ def import_payload(data, db, commit=True):
     )
     if commit:
         db.commit()
-    return count
+    return summary if return_summary else count
 
 
 def import_file(path, db):
