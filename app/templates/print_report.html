@@ -17,10 +17,10 @@
   {% if kind == 'asset' %}
   <h3>Результаты аудита</h3>
   {% for audit in audits if audit.asset_id == a.id %}
-  <details {% if loop.first %}open{% endif %}><summary>{{ audit.created_at }} · {{ audit.method }} · {{ 'выполнен' if audit.status == 'success' else 'ошибка' }}</summary>{% set result = audit_data[audit.id] %}{% if result.get('system') %}{% set system = result['display_system'] %}{% include "_system_info.html" %}{% elif result.get('error') %}<p>{{ result['error'] }}</p>{% else %}<p>{{ result }}</p>{% endif %}{% if result.get('note') %}<p>{{ result['note'] }}</p>{% endif %}</details>
+  <details {% if loop.first %}open{% endif %}><summary>{{ audit.created_at }} UTC · {{ audit.method }} · {{ 'выполнен' if audit.status == 'success' else 'ошибка' }}</summary>{% set result = audit_data[audit.id] %}{% if result.get('system') %}{% set system = result['display_system'] %}{% include "_system_info.html" %}{% elif result.get('error') %}<p>{{ result['error'] }}</p>{% else %}<p>{{ result }}</p>{% endif %}{% if result.get('note') %}<p>{{ result['note'] }}</p>{% endif %}</details>
   {% else %}<p>Аудит не проводился.</p>{% endfor %}
   <h3>Программное обеспечение</h3>
-  {% for s in a.software %}<p>{{ s.vendor }} / {{ s.product }} {{ s.version or 'версия неизвестна' }} · {{ s.source }} · {{ s.observed_at }}{% if s.id in stale_software %} · <b>историческая запись, не обнаружена в последнем полном снимке</b>{% endif %}</p>{% else %}<p>Нет данных</p>{% endfor %}
+  {% for s in a.software %}<p>{{ s.vendor }} / {{ s.product }} {{ s.version or 'версия неизвестна' }} · {{ s.source }} · {{ s.observed_at }} UTC{% if s.id in stale_software %} · <b>историческая запись, не обнаружена в последнем полном снимке</b>{% endif %}</p>{% else %}<p>Нет данных</p>{% endfor %}
   {% endif %}
   <h3>Результаты проверки</h3>
   {% for f in findings if f.asset_id == a.id and (kind != 'critical' or (queue_details[f.id].cvss is not none and queue_details[f.id].cvss >= 7)) %}

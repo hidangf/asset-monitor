@@ -408,6 +408,10 @@ def asset_detail(asset_id: int, request: Request, db: Session = Depends(get_db))
         )
     }
     asset_findings, queue_details = ordered(db, asset_id, include_negative=True)
+    finding_id = request.query_params.get('finding', '')
+    return_to_analysis = request.query_params.get('from') == 'analysis'
+    if not finding_id.isdigit():
+        finding_id = ''
     return tpl.TemplateResponse(
         request,
         'asset_detail.html',
@@ -431,6 +435,8 @@ def asset_detail(asset_id: int, request: Request, db: Session = Depends(get_db))
             'stale_software': stale_software,
             'remediations': {x.cve_id: x for x in db.query(Remediation)},
             'notice': request.query_params.get('notice'),
+            'return_to_analysis': return_to_analysis,
+            'return_finding_id': finding_id,
         },
     )
 
