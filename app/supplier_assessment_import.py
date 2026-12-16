@@ -63,8 +63,9 @@ def validate(payload):
     return rows
 
 
-def import_payload(payload, db):
+def import_payload(payload, db, return_summary=False):
     rows = validate(payload)
+    summary = {'created': 0, 'updated': 0}
     for row in rows:
         cve_id = row["cve_id"].upper()
         if not db.get(Vulnerability, cve_id):
@@ -77,11 +78,13 @@ def import_payload(payload, db):
         if existing is None:
             existing = SupplierAssessment(**context, source=row["source"].strip(), status=row["status"], rationale=row["rationale"].strip(), source_url=safe_source_url(row.get("source_url")))
             db.add(existing)
+            summary['created'] += 1
         else:
+            summary['updated'] += 1
             if existing.source != row['source'].strip():
                 raise ValueError('conflicting supplier assessment source for package context')
             existing.status = row["status"]
             existing.rationale = row["rationale"].strip()
             existing.source_url = safe_source_url(row.get("source_url"))
     db.flush()
-    return len(rows)
+    return summary if return_summary else len(rows)

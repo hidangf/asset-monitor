@@ -4,10 +4,11 @@ from pathlib import Path
 from .models import Evidence, Vulnerability
 
 
-def import_snapshot(data, db):
+def import_snapshot(data, db, return_summary=False):
     if not isinstance(data, dict) or not any(k in data for k in ('kev', 'epss')):
         raise ValueError('Ожидается объект со снимком kev и/или epss')
     prepared = {}
+    summary = {'kev_values': 0, 'epss_values': 0}
     for kind in ('kev', 'epss'):
         if kind not in data:
             continue
@@ -35,6 +36,7 @@ def import_snapshot(data, db):
             ):
                 raise ValueError('epss: значение должно быть от 0 до 1')
         prepared[kind] = (stamp, part['source'].strip(), values)
+        summary[kind + '_values'] = len(values)
     for kind, (stamp, source, values) in prepared.items():
         for e in db.query(Evidence).all():
             setattr(e, kind, None)
@@ -48,3 +50,4 @@ def import_snapshot(data, db):
             db.add(e)
             db.flush()
     db.commit()
+    return summary if return_summary else None

@@ -1080,11 +1080,18 @@ async def import_inventory(file: UploadFile = File(...), db: Session = Depends(g
 @app.post("/imports/evidence")
 async def import_evidence(file: UploadFile = File(...), db: Session = Depends(get_db)):
     try:
-        import_snapshot(await upload_json(file), db)
+        summary = import_snapshot(await upload_json(file), db, return_summary=True)
+        analyze(db)
     except (HTTPException, ValueError, TypeError) as e:
         db.rollback()
         return RedirectResponse(f'/?page=imports&import_error={quote_plus(str(e.detail if isinstance(e, HTTPException) else e))}', 303)
-    return RedirectResponse('/?page=imports&import_message=Снимок+KEV%2FEPSS+загружен.+Результаты+пересчитаны.', 303)
+    message = (
+        'Снимок KEV/EPSS: значений KEV — {kev_values}, EPSS — {epss_values}. '
+        'Результаты анализа пересчитаны.'
+    ).format(**summary)
+    return RedirectResponse(
+        f'/?page=imports&import_message={quote_plus(message)}', 303
+    )
 
 
 @app.post("/imports/nvd")
@@ -1110,14 +1117,29 @@ async def import_supplier_assessment_file(
     file: UploadFile = File(...), db: Session = Depends(get_db)
 ):
     try:
-        count = import_supplier_assessments(await upload_json(file), db)
+        summary = import_supplier_assessments(
+            await upload_json(file), db, return_summary=True
+        )
+        if isinstance(summary, int):
+            summary = {'created': summary, 'updated': 0}
         analyze(db)
-        record(db, 'supplier_assessment_import', assessments=count)
+        record(
+            db,
+            'supplier_assessment_import',
+            assessments=summary['created'] + summary['updated'],
+            **summary,
+        )
         db.commit()
     except (HTTPException, TypeError, ValueError) as e:
         db.rollback()
         return RedirectResponse(f'/?page=imports&import_error={quote_plus(str(e.detail if isinstance(e, HTTPException) else e))}', 303)
-    return RedirectResponse(f'/?page=imports&import_message={quote_plus(f"Выводы поставщика: обработано записей — {count}. Результаты анализа пересчитаны.")}', 303)
+    message = (
+        'Выводы поставщика: создано — {created}, обновлено — {updated}. '
+        'Результаты анализа пересчитаны.'
+    ).format(**summary)
+    return RedirectResponse(
+        f'/?page=imports&import_message={quote_plus(message)}', 303
+    )
 
 
 @app.post("/web-check")
