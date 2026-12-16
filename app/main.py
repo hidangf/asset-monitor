@@ -162,6 +162,7 @@ def home(request: Request, db: Session = Depends(get_db)):
     if page not in ("assets", "analysis", "imports", "web", "reports"):
         page = "assets"
     assets = db.query(Asset).order_by(Asset.name, Asset.id).all()
+    all_assets = list(assets)
     audits_by_asset = {asset.id: [] for asset in assets}
     for audit in db.query(AuditRun).order_by(
         AuditRun.asset_id, AuditRun.created_at.desc(), AuditRun.id.desc()
@@ -192,6 +193,19 @@ def home(request: Request, db: Session = Depends(get_db)):
                 if inventory_statuses[asset.id]['latest_attempt']
                 and inventory_statuses[asset.id]['latest_attempt'].status == 'failed'
             ]
+    batch_ids = []
+    for value in request.query_params.get('asset_ids', '').split(','):
+        try:
+            asset_id = int(value)
+        except ValueError:
+            continue
+        if asset_id in inventory_statuses and asset_id not in batch_ids:
+            batch_ids.append(asset_id)
+    assets_by_id = {asset.id: asset for asset in all_assets}
+    batch_results = [
+        (assets_by_id[asset_id], inventory_statuses[asset_id]['latest_attempt'])
+        for asset_id in batch_ids
+    ]
     return tpl.TemplateResponse(
         request,
         "dashboard_v2.html",
@@ -213,6 +227,7 @@ def home(request: Request, db: Session = Depends(get_db)):
             "done": request.query_params.get('done'),
             "batch_success": request.query_params.get('success', '0'),
             "batch_failed": request.query_params.get('failed', '0'),
+            "batch_results": batch_results,
             "notice": request.query_params.get('notice'),
             "import_message": request.query_params.get('import_message'),
             "import_error": request.query_params.get('import_error'),
@@ -674,7 +689,10 @@ def batch_audit(asset_ids: list[int] = Form(...), db: Session = Depends(get_db))
             )
             db.commit()
             failed += 1
-    return RedirectResponse(f'/?done=batch&success={success}&failed={failed}', 303)
+    selected = ','.join(str(asset_id) for asset_id in ids)
+    return RedirectResponse(
+        f'/?done=batch&success={success}&failed={failed}&asset_ids={selected}', 303
+    )
 
 
 @app.get('/assets/{asset_id}/export.json')
