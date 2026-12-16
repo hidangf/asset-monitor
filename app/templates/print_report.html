@@ -1,4 +1,32 @@
-{% extends 'base.html' %}{% block content %}<a href="/?page=reports">← Отчёты</a><h1>{% if kind == 'all' %}Отчёт по всем активам{% elif kind == 'critical' %}Наиболее серьёзные уязвимости{% else %}Отчёт по активу{% endif %}</h1><p class="muted">Для сохранения в PDF используйте печать браузера. Возможные совпадения требуют проверки.</p>
-{% for a in assets %}<section class="card"><h2>{{a.name}}</h2><p>{{a.ip_address}} · {{a.os_type}} · {{a.purpose}} · критичность актива {{a.criticality}} / 5</p>
-{% if kind == 'asset' %}<h3>Результаты аудита</h3>{% for audit in audits if audit.asset_id == a.id %}<details {% if loop.first %}open{% endif %}><summary>{{audit.created_at}} · {{audit.method}} · {{'выполнен' if audit.status == 'success' else 'ошибка'}}</summary>{% set result=audit_data[audit.id] %}{% if result.get('system') %}{% set system=result['display_system'] %}{% include "_system_info.html" %}{% elif result.get('error') %}<p>{{result['error']}}</p>{% else %}<p>{{result}}</p>{% endif %}{% if result.get('note') %}<p>{{result['note']}}</p>{% endif %}</details>{% else %}<p>Аудит не проводился.</p>{% endfor %}<h3>Программное обеспечение</h3>{% for s in a.software %}<p>{{s.vendor}} / {{s.product}} {{s.version or 'версия неизвестна'}} · {{s.source}} · {{s.observed_at}}{% if s.id in stale_software %} · <b>историческая запись, не обнаружена в последнем полном снимке</b>{% endif %}</p>{% else %}<p>Нет данных</p>{% endfor %}{% endif %}
-<h3>Результаты проверки</h3>{% for f in findings if f.asset_id == a.id and (kind != 'critical' or (queue_details[f.id].cvss is not none and queue_details[f.id].cvss >= 7)) %}{% include '_finding.html' %}{% else %}<p>Подходящих записей нет.</p>{% endfor %}</section>{% endfor %}{% endblock %}
+{% extends 'base.html' %}
+{% block content %}
+<a href="/?page=reports">← Отчёты</a>
+<h1>{% if kind == 'all' %}Отчёт по всем активам{% elif kind == 'critical' %}Наиболее серьёзные уязвимости{% else %}Отчёт по активу{% endif %}</h1>
+<section class="card">
+  <p><b>Сформирован:</b> {{ generated_at }}.</p>
+  <p><b>Охват:</b> активов — {{ report_summary.assets }}, наблюдений ПО — {{ report_summary.software }}, результатов анализа — {{ report_summary.findings }}.</p>
+  <p>{% if report_summary.latest_analysis %}<b>Последний анализ:</b> {{ report_summary.latest_analysis.created_at }}.{% else %}<b>Анализ ещё не запускался.</b>{% endif %} Результаты требуют проверки у поставщика и на конкретном активе.</p>
+</section>
+{% for a in assets %}
+{% set status = inventory_statuses[a.id] %}
+<section class="card">
+  <h2>{{ a.name }}</h2>
+  <p>{{ a.ip_address }} · {{ a.os_type }} · {{ a.purpose }} · критичность актива {{ a.criticality }} / 5</p>
+  <p>{% if status.latest_inventory %}<b>Последняя успешная инвентаризация:</b> {{ status.latest_inventory.created_at }} · {{ status.latest_inventory.method|upper }}.{% else %}<b>Полного снимка инвентаризации нет.</b>{% endif %}</p>
+  <p>{% if status.latest_attempt %}<b>Последняя попытка:</b> {{ status.latest_attempt.created_at }} · {{ status.latest_attempt.method|upper }} · {{ 'ошибка' if status.latest_attempt.status == 'failed' else 'выполнена' }}.{% else %}<b>Проверок не было.</b>{% endif %}</p>
+  {% if kind == 'asset' %}
+  <h3>Результаты аудита</h3>
+  {% for audit in audits if audit.asset_id == a.id %}
+  <details {% if loop.first %}open{% endif %}><summary>{{ audit.created_at }} · {{ audit.method }} · {{ 'выполнен' if audit.status == 'success' else 'ошибка' }}</summary>{% set result = audit_data[audit.id] %}{% if result.get('system') %}{% set system = result['display_system'] %}{% include "_system_info.html" %}{% elif result.get('error') %}<p>{{ result['error'] }}</p>{% else %}<p>{{ result }}</p>{% endif %}{% if result.get('note') %}<p>{{ result['note'] }}</p>{% endif %}</details>
+  {% else %}<p>Аудит не проводился.</p>{% endfor %}
+  <h3>Программное обеспечение</h3>
+  {% for s in a.software %}<p>{{ s.vendor }} / {{ s.product }} {{ s.version or 'версия неизвестна' }} · {{ s.source }} · {{ s.observed_at }}{% if s.id in stale_software %} · <b>историческая запись, не обнаружена в последнем полном снимке</b>{% endif %}</p>{% else %}<p>Нет данных</p>{% endfor %}
+  {% endif %}
+  <h3>Результаты проверки</h3>
+  {% for f in findings if f.asset_id == a.id and (kind != 'critical' or (queue_details[f.id].cvss is not none and queue_details[f.id].cvss >= 7)) %}
+  {% include '_finding.html' %}
+  <p><b>Краткое основание:</b> {{ f.rationale }}</p>
+  {% else %}<p>Подходящих записей нет.</p>{% endfor %}
+</section>
+{% endfor %}
+{% endblock %}

@@ -76,6 +76,32 @@ def clean_ssh_fingerprint(value):
     return value.strip() or None if isinstance(value, str) else None
 
 
+INVENTORY_METHODS = ('ssh', 'wmi', 'verified-import')
+
+
+def audit_payload(audit):
+    try:
+        return json.loads(audit.details)
+    except (TypeError, ValueError):
+        return {}
+
+
+def inventory_status(audits):
+    """Return the latest attempt and complete inventory snapshot for an asset."""
+    latest_attempt = audits[0] if audits else None
+    latest_inventory = next(
+        (
+            audit
+            for audit in audits
+            if audit.status == 'success'
+            and audit.method in INVENTORY_METHODS
+            and audit_payload(audit).get('inventory_snapshot') is True
+        ),
+        None,
+    )
+    return {'latest_attempt': latest_attempt, 'latest_inventory': latest_inventory}
+
+
 def allowed_request(request):
     try:
         host = urlsplit(str(request.url))
@@ -135,11 +161,46 @@ def home(request: Request, db: Session = Depends(get_db)):
     page = request.query_params.get("page", "assets")
     if page not in ("assets", "analysis", "imports", "web", "reports"):
         page = "assets"
+    assets = db.query(Asset).order_by(Asset.name, Asset.id).all()
+    audits_by_asset = {asset.id: [] for asset in assets}
+    for audit in db.query(AuditRun).order_by(
+        AuditRun.asset_id, AuditRun.created_at.desc(), AuditRun.id.desc()
+    ):
+        if audit.asset_id in audits_by_asset:
+            audits_by_asset[audit.asset_id].append(audit)
+    inventory_statuses = {
+        asset.id: inventory_status(audits_by_asset[asset.id]) for asset in assets
+    }
+    asset_query = request.query_params.get('q', '').strip()
+    inventory_filter = request.query_params.get('inventory', 'all')
+    if inventory_filter not in ('all', 'ready', 'missing', 'failed'):
+        inventory_filter = 'all'
+    if page == 'assets':
+        needle = asset_query.casefold()
+        if needle:
+            assets = [
+                asset for asset in assets
+                if needle in asset.name.casefold() or needle in asset.ip_address.casefold()
+            ]
+        if inventory_filter == 'ready':
+            assets = [asset for asset in assets if inventory_statuses[asset.id]['latest_inventory']]
+        elif inventory_filter == 'missing':
+            assets = [asset for asset in assets if not inventory_statuses[asset.id]['latest_inventory']]
+        elif inventory_filter == 'failed':
+            assets = [
+                asset for asset in assets
+                if inventory_statuses[asset.id]['latest_attempt']
+                and inventory_statuses[asset.id]['latest_attempt'].status == 'failed'
+            ]
     return tpl.TemplateResponse(
         request,
         "dashboard_v2.html",
         {
-            "assets": db.query(Asset).all(),
+            "assets": assets,
+            "asset_count": len(assets),
+            "asset_query": asset_query,
+            "inventory_filter": inventory_filter,
+            "inventory_statuses": inventory_statuses,
             "findings": findings,
             "queue_details": queue_details,
             "web_observations": db.query(WebObservation)
@@ -251,6 +312,7 @@ def asset_detail(asset_id: int, request: Request, db: Session = Depends(get_db))
         ),
         None,
     )
+    current_inventory = inventory_status(audits)
     latest_snapshots = {}
     seen_methods = set()
     for audit in audits:
@@ -301,6 +363,7 @@ def asset_detail(asset_id: int, request: Request, db: Session = Depends(get_db))
             'audit_details': audit_details,
             'errors': errors,
             'latest_system': latest,
+            'inventory_status': current_inventory,
             'stale_software': stale_software,
             'remediations': {x.cve_id: x for x in db.query(Remediation)},
             'notice': request.query_params.get('notice'),
@@ -701,8 +764,22 @@ def printable_report(
     if report_type == 'asset' and not assets:
         raise HTTPException(404, 'Актив не найден')
     findings, queue_details = ordered(db, include_negative=True)
+    report_audits = (
+        db.query(AuditRun)
+        .filter(AuditRun.asset_id.in_([asset.id for asset in assets]))
+        .order_by(AuditRun.asset_id, AuditRun.created_at.desc(), AuditRun.id.desc())
+        .all()
+        if assets
+        else []
+    )
+    audits_by_asset = {asset.id: [] for asset in assets}
+    for audit in report_audits:
+        audits_by_asset[audit.asset_id].append(audit)
+    inventory_statuses = {
+        asset.id: inventory_status(audits_by_asset[asset.id]) for asset in assets
+    }
     audits = (
-        db.query(AuditRun).filter_by(asset_id=asset_id).order_by(AuditRun.created_at.desc(), AuditRun.id.desc()).all()
+        report_audits
         if report_type == 'asset'
         else []
     )
@@ -749,6 +826,17 @@ def printable_report(
             'audits': audits,
             'audit_data': audit_data,
             'stale_software': stale_software,
+            'inventory_statuses': inventory_statuses,
+            'generated_at': datetime.utcnow(),
+            'report_summary': {
+                'assets': len(assets),
+                'software': sum(len(asset.software) for asset in assets),
+                'findings': sum(f.asset_id in {asset.id for asset in assets} for f in findings),
+                'latest_analysis': db.query(AuditEvent)
+                .filter_by(event_type='analysis_run')
+                .order_by(AuditEvent.created_at.desc(), AuditEvent.id.desc())
+                .first(),
+            },
             'remediations': {x.cve_id: x for x in db.query(Remediation)},
         },
     )
