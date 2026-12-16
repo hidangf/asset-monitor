@@ -158,6 +158,10 @@ def home(request: Request, db: Session = Depends(get_db)):
         db.query(AuditEvent).filter_by(event_type='analysis_run')
         .order_by(AuditEvent.created_at.desc(), AuditEvent.id.desc()).first()
     )
+    try:
+        latest_analysis_coverage = json.loads(latest_analysis.details) if latest_analysis else {}
+    except (TypeError, ValueError):
+        latest_analysis_coverage = {}
     page = request.query_params.get("page", "assets")
     if page not in ("assets", "analysis", "imports", "web", "reports"):
         page = "assets"
@@ -232,6 +236,7 @@ def home(request: Request, db: Session = Depends(get_db)):
             "import_message": request.query_params.get('import_message'),
             "import_error": request.query_params.get('import_error'),
             "latest_analysis": latest_analysis,
+            "latest_analysis_coverage": latest_analysis_coverage,
         },
     )
 
@@ -637,10 +642,12 @@ def asset_analyze(
 
 
 @app.post('/assets/batch-audit')
-def batch_audit(asset_ids: list[int] = Form(...), db: Session = Depends(get_db)):
+def batch_audit(asset_ids: list[int] = Form([]), db: Session = Depends(get_db)):
     ids = list(dict.fromkeys(asset_ids))
-    if not ids or len(ids) > 50:
-        raise HTTPException(400, 'Выберите от 1 до 50 активов')
+    if not ids:
+        return RedirectResponse('/?notice=batch_selection_required', 303)
+    if len(ids) > 50:
+        raise HTTPException(400, 'Выберите не более 50 активов')
     if db.query(Asset).filter(Asset.id.in_(ids)).count() != len(ids):
         raise HTTPException(400, 'Некоторые активы не найдены')
     success = 0

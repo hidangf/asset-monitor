@@ -1,6 +1,7 @@
 import json, re
 from types import SimpleNamespace
 from .models import (
+    Asset,
     CpeRule,
     CpeBounds,
     Finding,
@@ -392,5 +393,12 @@ def analyze(db, asset_id=None):
                 findings_by_cve[v.cve_id] = finding
         for finding in findings_by_cve.values():
             db.add(finding)
-    record(db, "analysis_run", findings=db.query(Finding).count())
+    record(
+        db,
+        "analysis_run",
+        findings=db.query(Finding).count(),
+        assets=db.query(Asset).count(),
+        software=db.query(Software).count(),
+        cves=db.query(Vulnerability).count(),
+    )
     db.commit()
